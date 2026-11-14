@@ -58,6 +58,10 @@ x-api-environment: &api-environment
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-gpt-4.1-mini}
   CHAT_MAX_TOKENS: ${CHAT_MAX_TOKENS:-800}
+  # CHAT_PROVIDER=ollama: chat runs on this Ollama (e.g. the host's native one, http://host.docker.internal:11434);
+  # query embeddings stay on the stack's own Ollama below, the one the ingestion worker indexes with.
+  OLLAMA_CHAT_BASE_URL: ${OLLAMA_CHAT_BASE_URL:-}
+  OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-llama3.2:3b}
   EMBEDDING_PROVIDER: ollama
   OLLAMA_BASE_URL: http://ollama:11434
   OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
@@ -145,6 +149,10 @@ services:
         condition: service_completed_successfully
     environment:
       <<: *api-environment
+    # host.docker.internal on Linux too (Docker Desktop defines it already): OLLAMA_CHAT_BASE_URL may
+    # point at an Ollama on the host.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     mem_limit: 768m
     healthcheck:
       <<: *healthcheck-defaults

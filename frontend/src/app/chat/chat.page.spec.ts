@@ -218,6 +218,24 @@ describe('ChatPage', () => {
     expect(el(fixture).querySelector('[data-testid="questions-paused"]')).toBeNull();
   });
 
+  it('says so when no AI model is connected (test mode), and still lets you ask', async () => {
+    const fixture = await open([], [], { ...QUOTAS, answersSimulated: true });
+    const banner = el(fixture).querySelector('[data-testid="test-mode-banner"]');
+    expect(banner?.textContent).toContain('Test mode: answers are simulated; no AI model is connected.');
+    expect(banner?.textContent).toContain("does not mean your documents lack the answer");
+    expect(banner?.getAttribute('role')).toBe('status');
+    const input = el(fixture).querySelector<HTMLTextAreaElement>('[data-testid="question-input"]')!;
+    input.value = 'Anything?';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el(fixture).querySelector<HTMLButtonElement>('[data-testid="send"]')!.disabled).toBe(false);
+  });
+
+  it('shows no test-mode banner when a real model answers', async () => {
+    const fixture = await open();
+    expect(el(fixture).querySelector('[data-testid="test-mode-banner"]')).toBeNull();
+  });
+
   it('shows the history of the most recent conversation with clickable citations', async () => {
     const fixture = await open(
       [{ id: 'c1', title: 'Leave' }],

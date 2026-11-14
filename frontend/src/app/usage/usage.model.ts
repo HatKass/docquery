@@ -16,6 +16,8 @@ export interface MyQuotas {
   resetsAt: string;
   /** The platform's daily AI budget is used up: nobody can ask until resetsAt. */
   questionsPaused: boolean;
+  /** Test mode (CHAT_PROVIDER=stub): no AI model is connected, answers are simulated. */
+  answersSimulated: boolean;
 }
 
 export type UsageKind = 'CHAT' | 'EMBEDDING';

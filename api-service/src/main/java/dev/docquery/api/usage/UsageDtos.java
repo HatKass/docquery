@@ -38,13 +38,16 @@ public final class UsageDtos {
 	/**
 	 * The caller's quotas plus whether the platform's daily AI budget is used up (questions paused for
 	 * everyone until {@code resetsAt}). The amounts are only shown to admins.
+	 *
+	 * @param answersSimulated test mode ({@code CHAT_PROVIDER=stub}): no AI model is connected and answers
+	 * are simulated; the chat shows a banner
 	 */
 	public record MyQuotasResponse(QuotaStatus questionsToday, QuotaStatus uploadsToday, QuotaStatus workspaces,
-			Integer maxDocumentsPerWorkspace, Instant resetsAt, boolean questionsPaused) {
+			Integer maxDocumentsPerWorkspace, Instant resetsAt, boolean questionsPaused, boolean answersSimulated) {
 
-		static MyQuotasResponse of(MyQuotas quotas, boolean questionsPaused) {
+		static MyQuotasResponse of(MyQuotas quotas, boolean questionsPaused, boolean answersSimulated) {
 			return new MyQuotasResponse(quotas.questionsToday(), quotas.uploadsToday(), quotas.workspaces(),
-					quotas.maxDocumentsPerWorkspace(), quotas.resetsAt(), questionsPaused);
+					quotas.maxDocumentsPerWorkspace(), quotas.resetsAt(), questionsPaused, answersSimulated);
 		}
 
 	}

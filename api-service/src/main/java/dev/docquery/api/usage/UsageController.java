@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import dev.docquery.api.usage.UsageDtos.MyQuotasResponse;
 import dev.docquery.api.usage.UsageDtos.UsageReport;
+import dev.docquery.api.chat.ChatMode;
 import dev.docquery.api.user.CurrentUser;
 
 @RestController
@@ -20,16 +21,23 @@ class UsageController {
 
 	private final SpendingCap spendingCap;
 
-	UsageController(QuotaService quotas, UsageReportService reports, SpendingCap spendingCap) {
+	private final ChatMode chatMode;
+
+	UsageController(QuotaService quotas, UsageReportService reports, SpendingCap spendingCap, ChatMode chatMode) {
 		this.quotas = quotas;
 		this.reports = reports;
 		this.spendingCap = spendingCap;
+		this.chatMode = chatMode;
 	}
 
-	/** The caller's quotas, how much of them is left today, and whether questions are paused platform-wide. */
+	/**
+	 * The caller's quotas, how much of them is left today, whether questions are paused platform-wide and
+	 * whether answers are simulated (test mode).
+	 */
 	@GetMapping("/api/me/quotas")
 	MyQuotasResponse myQuotas(CurrentUser user) {
-		return MyQuotasResponse.of(this.quotas.status(user.id()), this.spendingCap.status().reached());
+		return MyQuotasResponse.of(this.quotas.status(user.id()), this.spendingCap.status().reached(),
+				this.chatMode.simulated());
 	}
 
 	/** Tokens and estimated cost of one workspace over the last {@code days} days (owners only). */

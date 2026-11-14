@@ -124,6 +124,15 @@ interface PendingAnswer {
 
           <!-- Messages and composer -->
           <div class="flex min-h-[22rem] min-w-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm sm:min-h-[28rem]">
+            @if (answersSimulated()) {
+              <div class="rounded-t-xl border-b border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900 sm:px-4" role="status" data-testid="test-mode-banner">
+                <p><strong class="font-semibold">Test mode:</strong> answers are simulated; no AI model is connected.</p>
+                <p class="mt-0.5 text-xs text-sky-800">
+                  Replies quote the source sentence that shares the most words with your question, so
+                  “I couldn't find this” here does not mean your documents lack the answer.
+                </p>
+              </div>
+            }
             <div #scroller class="max-h-[60dvh] flex-1 space-y-4 overflow-y-auto p-3 sm:p-4" data-testid="messages" aria-live="polite">
               @if (messagesError(); as e) {
                 <app-load-error what="this conversation" [message]="e" (retry)="retryMessages()" />
@@ -317,6 +326,9 @@ export class ChatPage {
   protected readonly questionQuota = signal<QuotaStatus | null>(null);
   /** The platform's daily AI budget is used up: nobody can ask until midnight UTC. */
   protected readonly questionsPaused = signal(false);
+
+  /** Test mode (CHAT_PROVIDER=stub): no AI model is connected, answers are simulated. */
+  protected readonly answersSimulated = signal(false);
   protected readonly notFound = signal(false);
   protected readonly readyCount = signal<number | null>(null);
   /** Phones and tablets only: whether the conversation list is expanded. */
@@ -557,6 +569,7 @@ export class ChatPage {
       const quotas = await firstValueFrom(this.usage.myQuotas());
       this.questionQuota.set(quotas.questionsToday.limit === null ? null : quotas.questionsToday);
       this.questionsPaused.set(quotas.questionsPaused === true);
+      this.answersSimulated.set(quotas.answersSimulated === true);
     } catch {
       this.questionQuota.set(null);
     }

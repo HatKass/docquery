@@ -7,6 +7,7 @@ export const QUOTAS: MyQuotas = {
   maxDocumentsPerWorkspace: 100,
   resetsAt: '2026-11-14T00:00:00Z',
   questionsPaused: false,
+  answersSimulated: false,
 };
 
 export const REPORT: UsageReport = {

@@ -264,6 +264,14 @@ class QuotaApiTests extends ApiIntegrationTest {
 			.isEqualTo(false);
 	}
 
+	@Test
+	void myQuotasTellWhetherAnswersAreSimulated() {
+		// The integration tests run with a (mocked) real provider, not CHAT_PROVIDER=stub.
+		assertThat(this.api.get(this.user, "/api/me/quotas")).bodyJson()
+			.extractingPath("$.answersSimulated")
+			.isEqualTo(false);
+	}
+
 	// --- Upload limits ---------------------------------------------------------------------------
 
 	@Test

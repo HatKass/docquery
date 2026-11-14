@@ -47,7 +47,7 @@ quotes the best-matching source sentence with its citation. Retrieval, streaming
 are real; the answers are deterministic, need no API key and cost nothing. The same run locally:
 
 ```bash
-sh deploy/production/configure-local-trial.sh
+sh deploy/production/configure-local-trial.sh --chat stub   # an existing .env: only the chat model changes
 docker compose -f deploy/production/compose.yaml up -d --build --wait --wait-timeout 900
 cd frontend
 E2E_BASE_URL=https://localhost:8443 E2E_KEYCLOAK_URL=https://localhost:8443/keycloak/realms/docquery \

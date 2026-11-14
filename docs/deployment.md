@@ -121,6 +121,48 @@ Compose fails with "port is already allocated": set another port in `deploy/prod
 `postgres:5432` inside the network. `KEYCLOAK_ADMIN_PORT` (8180) and `GRAFANA_PORT` (3000) work the same
 way. (The local development stack has the same setting in the repo-root `.env`.)
 
+### Trying the production stack on your laptop
+
+`configure-local-trial.sh` writes a `.env` for `https://localhost:8443` (Caddy's own CA: accept the
+browser warning), two api-service replicas, the demo passwords `demo123`, generous quotas and random
+infrastructure secrets. You choose who answers questions:
+
+| `--chat` | Who answers | Needs | Cost |
+| --- | --- | --- | --- |
+| `stub` (default, CI) | nobody: answers are **simulated** (the source sentence sharing the most words with the question) | nothing | free |
+| `ollama` | the Ollama installed **natively** on your machine, through `http://host.docker.internal:11434` (`TRIAL_OLLAMA_URL`); model `llama3.2:3b` (`TRIAL_OLLAMA_CHAT_MODEL`) | `ollama pull llama3.2:3b` on the host, Ollama running | free |
+| `anthropic` | Claude Haiku 5.5 | `ANTHROPIC_API_KEY` in your environment or the repository's `.env` (copied, never printed) | paid, under the USD 0.05 daily cap |
+
+```bash
+sh deploy/production/configure-local-trial.sh --chat ollama
+docker compose -f deploy/production/compose.yaml up -d --build --wait --wait-timeout 900
+sh deploy/production/smoke-test.sh https://localhost:8443
+```
+
+With `--chat ollama` only the chat model runs on the host (its GPU, its models; nothing is downloaded
+into Docker for chat). Embeddings always stay in the stack's own Ollama container
+(`OLLAMA_BASE_URL`), the one the ingestion worker indexes with: questions and documents must be
+embedded by the same Ollama and model, or retrieval quietly gets worse. `OLLAMA_CHAT_BASE_URL` is
+what separates the two; leave it empty to use one Ollama for both.
+
+**Test mode.** With `CHAT_PROVIDER=stub` no AI model is connected. The chat shows a banner ("Test
+mode: answers are simulated; no AI model is connected") and both api-service replicas log
+`TEST MODE: CHAT_PROVIDER=stub ...` as a warning once startup is complete. The stub's "I couldn't find this in
+your documents" only means that no source sentence shares two words with the question: it cannot read
+a French CV for an English question, for example. It does **not** mean retrieval failed. Check
+retrieval separately (`GET /api/workspaces/{id}/search?q=...`) before suspecting it.
+
+**An existing `.env` is never overwritten without `--force`**, because its secrets already live in the
+volumes: Postgres and Keycloak store their database passwords on first start, so a `.env` with new
+secrets no longer matches them, and Keycloak fails to reach its database. So:
+
+| You want to | Run | Keeps data? |
+| --- | --- | --- |
+| switch the chat model | `configure-local-trial.sh --chat ollama` (or `stub`, `anthropic`), then `docker compose ... up -d --wait` | yes: only `CHAT_PROVIDER` and the chat settings change |
+| start over | `configure-local-trial.sh --force`, then `docker compose ... down -v` and `up` | no: volumes (documents, accounts) are deleted |
+
+`sh deploy/production/test-configure-local-trial.sh` tests all of this on a throwaway copy (CI runs it).
+
 ### Observability on the server (optional)
 
 ```bash
@@ -198,6 +240,13 @@ Keycloak imports the realm only on its first start. After that, change passwords
 (tunnel, *Users → member → Credentials*), or start over with an empty Keycloak database:
 `docker compose ... exec postgres psql -U docquery -c 'DROP DATABASE keycloak WITH (FORCE)' -c 'CREATE DATABASE keycloak OWNER keycloak'`
 and restart Keycloak.
+
+Regenerating `.env` (`generate-secrets.sh` on a fresh copy, or `configure-local-trial.sh --force`)
+does **not** change any password once the volumes exist. Keycloak keeps the users it imported, and
+Postgres keeps the passwords from its first start. A new `POSTGRES_PASSWORD` or `KEYCLOAK_DB_PASSWORD`
+in `.env` only breaks the connection to the database. Change passwords where they are stored (the
+admin console above, or `ALTER ROLE ... PASSWORD` in psql *and* `.env`), or delete the volumes
+(`down -v`, all data is lost) and start again.
 
 ---
 

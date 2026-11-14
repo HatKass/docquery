@@ -348,10 +348,13 @@ JSON from source too. Metric labels never contain workspace/user ids or content.
 Images are multi-arch (`docker buildx bake`, amd64 + arm64). The public demo uses **Claude Haiku 5.5**
 for answers and **nomic-embed-text on CPU** (Ollama container) for embeddings, protected by prepaid
 credits, a USD 0.05 daily spending cap, per-user quotas, safe demo accounts without the dev CLI client,
-and a nightly demo reset. Try the production stack on your laptop (stub chat model, no API key):
+and a nightly demo reset. Try the production stack on your laptop, answered by your native Ollama
+(`--chat ollama`), Claude (`--chat anthropic`, needs `ANTHROPIC_API_KEY`) or the simulated test mode
+(`--chat stub`, the default; the chat then shows a test-mode banner). An existing `.env` is only
+overwritten with `--force` ([details](docs/deployment.md#trying-the-production-stack-on-your-laptop)):
 
 ```bash
-sh deploy/production/configure-local-trial.sh
+sh deploy/production/configure-local-trial.sh --chat ollama
 docker compose -f deploy/production/compose.yaml up -d --build --wait --wait-timeout 900
 sh deploy/production/smoke-test.sh https://localhost:8443   # then open https://localhost:8443 (owner / demo123)
 ```

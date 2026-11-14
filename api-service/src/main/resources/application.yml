@@ -277,6 +277,9 @@ docquery:
   chat:
     # Recorded with every answer.
     model: ${spring.ai.${spring.ai.model.chat}.chat.model}
+    # CHAT_PROVIDER=ollama only: a different Ollama for chat than for query embeddings (spring.ai.ollama.base-url),
+    # e.g. the host's native Ollama from a container: http://host.docker.internal:11434. Empty = the same one.
+    ollama-base-url: ${OLLAMA_CHAT_BASE_URL:}
     history-messages: ${CHAT_HISTORY_MESSAGES:6}
     max-question-length: 2000
     stream-timeout: ${CHAT_STREAM_TIMEOUT:5m}

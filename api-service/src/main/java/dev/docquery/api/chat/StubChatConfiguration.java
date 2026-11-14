@@ -6,8 +6,6 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
@@ -27,18 +25,15 @@ import reactor.core.publisher.Flux;
  * quotes the best-matching source sentence, cited). It lets the Playwright end-to-end suite run in CI
  * through the real stack (retrieval, streaming, citations, storage) without a model or an API key, and it
  * costs nothing. Answers are not real answers: never use it for a demo people judge the product by.
+ * {@link ChatMode} logs the test mode at startup and tells the chat UI to show its banner.
  */
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(name = "spring.ai.model.chat", havingValue = "stub")
 class StubChatConfiguration {
 
-	private static final Logger log = LoggerFactory.getLogger(StubChatConfiguration.class);
-
 	@Bean
 	ChatModel extractiveStubChatModel(@Value("${docquery.chat.model}") String model,
 			@Value("${docquery.chat.stub-delay:20ms}") Duration delay) {
-		log.warn("CHAT_PROVIDER=stub: answers are extracted from the sources by a deterministic stub, not by a "
-				+ "language model (for tests and offline demos only).");
 		return new ExtractiveChatModel(model, delay);
 	}
 
