@@ -1,5 +1,7 @@
 package dev.docquery.api.usage;
 
+import java.math.BigDecimal;
+
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
@@ -8,9 +10,18 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *
  * @param quotas per-user and per-workspace limits that keep a public demo affordable
  * @param prices model prices for cost estimates, see {@link PriceTable#parse}
+ * @param dailySpendLimitUsd platform-wide estimated spend per UTC day after which no question reaches
+ * the chat model (see {@link SpendingCap}); 0 = no cap
  */
 @ConfigurationProperties("docquery.usage")
-public record UsageProperties(@DefaultValue Quotas quotas, @DefaultValue("") String prices) {
+public record UsageProperties(@DefaultValue Quotas quotas, @DefaultValue("") String prices,
+		@DefaultValue("0.05") BigDecimal dailySpendLimitUsd) {
+
+	public UsageProperties {
+		if (dailySpendLimitUsd.signum() < 0) {
+			throw new IllegalArgumentException("docquery.usage.daily-spend-limit-usd must be >= 0 (0 = no cap)");
+		}
+	}
 
 	/**
 	 * Every limit: {@code 0} means "no limit".

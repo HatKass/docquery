@@ -99,17 +99,87 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:ci
-      # The Playwright e2e suite needs the whole stack and a chat model, so it runs locally
-      # (frontend/e2e/README.md); CI makes sure it still compiles.
       - run: npm run e2e:typecheck
 
-  compose:
-    name: docker compose (config + image builds)
+  e2e:
+    name: e2e (production stack, stub chat model)
+    # The Playwright suite against the production Compose stack (Caddy on https://localhost:8443, Keycloak in
+    # production mode with the production realm, CPU embeddings in Ollama) with CHAT_PROVIDER=stub:
+    # real retrieval, streaming and citations, deterministic answers, no API key, no cost.
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Validate compose file (all profiles)
-        run: docker compose --profile ai --profile apps config --quiet
-      - name: Build service images
-        run: docker compose --profile apps build
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Configure the production stack for CI
+        run: sh deploy/production/configure-local-trial.sh
+      - name: Start the production stack
+        run: docker compose -f deploy/production/compose.yaml up -d --build --wait --wait-timeout 900
+      - name: Demo reset (as documented for the public demo; uploads the sample documents)
+        run: docker compose -f deploy/production/compose.yaml --profile tools run --rm demo-reset
+      - name: Edge rules (actuator and Keycloak admin blocked, health and login routed)
+        run: sh deploy/production/smoke-test.sh https://localhost:8443
+      - run: npm ci
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Playwright e2e
+        working-directory: frontend
+        env:
+          E2E_BASE_URL: https://localhost:8443
+          E2E_KEYCLOAK_URL: https://localhost:8443/keycloak/realms/docquery
+          # Not published by the production stack; Compose already waited for its readiness.
+          E2E_WORKER_HEALTH_URL: none
+          E2E_IGNORE_HTTPS_ERRORS: "1"
+          # Caddy's own CA for localhost: the global setup's health checks must accept it.
+          NODE_TLS_REJECT_UNAUTHORIZED: "0"
+        run: npm run e2e
+      - name: Memory used by the stack
+        if: always()
+        run: docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}'
+      - name: Stack logs
+        if: failure()
+        run: docker compose -f deploy/production/compose.yaml logs --tail 200
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: frontend/playwright-report/
+          if-no-files-found: ignore
+
+  images:
+    name: docker (compose config + multi-arch images)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate compose files (all profiles)
+        run: |
+          docker compose --profile ai --profile apps config --quiet
+          cp deploy/production/env.example deploy/production/.env
+          docker compose -f deploy/production/compose.yaml --profile observability --profile tools config --quiet
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      # linux/amd64 + linux/arm64 (docker-bake.hcl); nothing is pushed.
+      - name: Build multi-arch images
+        run: docker buildx bake
+
+  helm:
+    name: helm chart (lint + render)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.2
+      - name: Lint and render (defaults and kind values)
+        run: |
+          helm lint deploy/helm/docquery --set-file keycloak.realm=infra/keycloak/realm-production/docquery-realm.json
+          helm template docquery deploy/helm/docquery --set-file keycloak.realm=infra/keycloak/realm-production/docquery-realm.json > /dev/null
+          helm template docquery deploy/helm/docquery -f deploy/kind/values-kind.yaml             --set-file keycloak.realm=infra/keycloak/realm-production/docquery-realm.json > /dev/null

@@ -18,11 +18,10 @@ import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import dev.docquery.api.document.DocumentDtos.DocumentEventPayload;
-import dev.docquery.api.workspace.WorkspaceEvents;
+import dev.docquery.api.document.DocumentDtos.DocumentResponse;
 
 /**
  * Live document updates per workspace over Server-Sent Events.
@@ -32,8 +31,8 @@ import dev.docquery.api.workspace.WorkspaceEvents;
  * streams at once; every stream also ends after {@code eventStreamTimeout}, and the browser
  * reconnects with a fresh token, which re-runs the access check.
  * <p>
- * Subscribers are held in memory, so with several api-service replicas each replica only sees the
- * changes it made itself. Phase 4 feeds pipeline status changes from Kafka into every replica.
+ * Subscribers are held in memory per replica; {@link DocumentEventFanout} brings every change, made on
+ * any replica, to all of them (PostgreSQL LISTEN/NOTIFY, ADR 0016).
  */
 @Component
 class DocumentEventStreams {
@@ -49,11 +48,14 @@ class DocumentEventStreams {
 
 	private final DocumentProperties properties;
 
+	private final DocumentRepository documents;
+
 	private final ScheduledExecutorService heartbeat = Executors
 		.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("document-sse-heartbeat").daemon().factory());
 
-	DocumentEventStreams(DocumentProperties properties) {
+	DocumentEventStreams(DocumentProperties properties, DocumentRepository documents) {
 		this.properties = properties;
+		this.documents = documents;
 		long period = properties.eventStreamHeartbeat().toMillis();
 		this.heartbeat.scheduleWithFixedDelay(this::sendHeartbeats, period, period, TimeUnit.MILLISECONDS);
 	}
@@ -75,23 +77,38 @@ class DocumentEventStreams {
 		return this.byWorkspace.getOrDefault(workspaceId, Set.of()).size();
 	}
 
-	@TransactionalEventListener(fallbackExecution = true)
-	void onDocumentChanged(DocumentChangedEvent event) {
-		DocumentEventPayload payload = new DocumentEventPayload(event.documentId(), event.document());
-		for (Subscription subscription : subscribers(event.workspaceId())) {
-			send(subscription,
-					SseEmitter.event().name(event.kind().eventName()).data(payload, MediaType.APPLICATION_JSON));
+	/**
+	 * A document changed (on this replica or another, see {@link DocumentEventFanout}): pushes its state to
+	 * this replica's subscribers of the workspace. {@code document} is the state as committed; if it is
+	 * missing (oversized notification) the current state is read, only when someone is listening.
+	 */
+	void deliver(String eventName, UUID workspaceId, UUID documentId, DocumentResponse committed) {
+		List<Subscription> subscribers = subscribers(workspaceId);
+		if (subscribers.isEmpty()) {
+			return;
+		}
+		DocumentResponse document = committed;
+		if (document == null && !DocumentChangedEvent.Kind.DELETED.eventName().equals(eventName)) {
+			document = this.documents.find(workspaceId, documentId).orElse(null);
+			if (document == null) {
+				// Deleted since: its own "deleted" notification follows.
+				return;
+			}
+		}
+		DocumentEventPayload payload = new DocumentEventPayload(documentId, document);
+		for (Subscription subscription : subscribers) {
+			send(subscription, SseEmitter.event().name(eventName).data(payload, MediaType.APPLICATION_JSON));
 		}
 	}
 
-	@TransactionalEventListener(fallbackExecution = true)
-	void onMemberRemoved(WorkspaceEvents.MemberRemoved event) {
-		close(event.workspaceId(), s -> s.userId().equals(event.userId()));
+	/** The user lost access to the workspace: their streams end at once. */
+	void closeFor(UUID workspaceId, UUID userId) {
+		close(workspaceId, s -> s.userId().equals(userId));
 	}
 
-	@TransactionalEventListener(fallbackExecution = true)
-	void onWorkspaceDeleted(WorkspaceEvents.WorkspaceDeleted event) {
-		close(event.workspaceId(), s -> true);
+	/** The workspace is gone: every stream of it ends. */
+	void closeAll(UUID workspaceId) {
+		close(workspaceId, s -> true);
 	}
 
 	/** Ends all streams before the web server's graceful shutdown would wait for them. */

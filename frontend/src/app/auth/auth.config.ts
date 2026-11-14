@@ -6,16 +6,20 @@ export interface AuthConfig {
   authority: string;
   clientId: string;
   scope: string;
+  /** Sign-in hint on the home page, e.g. "member, viewer (password demo123)"; empty hides it. */
+  demoAccounts: string;
 }
 
 /**
- * Local defaults match compose.yaml and infra/keycloak/realm/docquery-realm.json.
- * (Runtime configuration for other environments arrives with the deployment phase.)
+ * Local defaults match compose.yaml and infra/keycloak/realm/docquery-realm.json. Deployed builds get
+ * their values at runtime from /config.json (served by the frontend container from its environment,
+ * see frontend/Caddyfile), so one image works on any domain.
  */
 export const DEFAULT_AUTH_CONFIG: AuthConfig = {
   authority: 'http://localhost:8180/realms/docquery',
   clientId: 'docquery-frontend',
   scope: 'openid profile email',
+  demoAccounts: 'owner, member, viewer (password demo123)',
 };
 
 export const AUTH_CONFIG = new InjectionToken<AuthConfig>('AUTH_CONFIG', {
@@ -45,3 +49,29 @@ export const USER_MANAGER = new InjectionToken<UserManager>('USER_MANAGER', {
   providedIn: 'root',
   factory: () => new UserManager(userManagerSettings(inject(AUTH_CONFIG), window.location.origin)),
 });
+
+/**
+ * Reads /config.json (deployments) and falls back to the local defaults when it is missing, as under
+ * `ng serve`. Only known string fields are taken over.
+ */
+export async function loadAuthConfig(fetcher: typeof fetch = fetch): Promise<AuthConfig> {
+  try {
+    const response = await fetcher('/config.json', { cache: 'no-store' });
+    if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) {
+      return DEFAULT_AUTH_CONFIG;
+    }
+    const runtime = (await response.json()) as Partial<Record<keyof AuthConfig, unknown>>;
+    const pick = (key: keyof AuthConfig) =>
+      typeof runtime[key] === 'string' && runtime[key] ? (runtime[key] as string) : DEFAULT_AUTH_CONFIG[key];
+    return {
+      authority: pick('authority'),
+      clientId: pick('clientId'),
+      scope: pick('scope'),
+      // May be deliberately empty (a private installation has no demo accounts).
+      demoAccounts:
+        typeof runtime.demoAccounts === 'string' ? runtime.demoAccounts : DEFAULT_AUTH_CONFIG.demoAccounts,
+    };
+  } catch {
+    return DEFAULT_AUTH_CONFIG;
+  }
+}

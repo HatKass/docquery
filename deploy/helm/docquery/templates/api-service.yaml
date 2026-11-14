@@ -1,0 +1,140 @@
+{{- $name := printf "%s-api-service" (include "docquery.name" .) -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+    {{- include "docquery.selector" (list . "api-service") | nindent 4 }}
+spec:
+  replicas: {{ .Values.apiService.replicas }}
+  selector:
+    matchLabels:
+      {{- include "docquery.selector" (list . "api-service") | nindent 6 }}
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels:
+        {{- include "docquery.selector" (list . "api-service") | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      # Answers stream for up to a few minutes: let them finish on rollouts.
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        {{- include "docquery.waitFor" (list . "postgres" (include "docquery.postgresHost" .) (include "docquery.postgresPort" .)) | nindent 8 }}
+        {{- if .Values.kafka.enabled }}
+        {{- include "docquery.waitFor" (list . "kafka" (printf "%s-kafka" (include "docquery.name" .)) "29092") | nindent 8 }}
+        {{- end }}
+        {{- if .Values.keycloak.enabled }}
+        {{- include "docquery.waitFor" (list . "keycloak" (printf "%s-keycloak" (include "docquery.name" .)) "8080") | nindent 8 }}
+        {{- end }}
+        {{- if .Values.objectStorage.enabled }}
+        {{- include "docquery.waitFor" (list . "object-storage" (printf "%s-object-storage" (include "docquery.name" .)) "8333") | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: api-service
+          image: {{ include "docquery.image" (list . "api-service") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            {{- include "docquery.commonEnv" . | nindent 12 }}
+            - { name: KAFKA_BOOTSTRAP_SERVERS, value: {{ include "docquery.kafkaBootstrap" . | quote }} }
+            - { name: OIDC_ISSUER_URI, value: {{ include "docquery.issuerUri" . | quote }} }
+            - { name: OIDC_JWK_SET_URI, value: {{ include "docquery.jwkSetUri" . | quote }} }
+            - { name: CORS_ALLOWED_ORIGINS, value: {{ .Values.publicUrl | quote }} }
+            - { name: DEMO_SEED_ENABLED, value: {{ .Values.demo.seedEnabled | quote }} }
+            - { name: S3_ENDPOINT, value: {{ include "docquery.s3Endpoint" . | quote }} }
+            - { name: S3_ACCESS_KEY, value: {{ .Values.objectStorage.accessKey | quote }} }
+            - { name: S3_REGION, value: {{ .Values.objectStorage.region | quote }} }
+            - { name: S3_BUCKET, value: {{ .Values.objectStorage.bucket | quote }} }
+            - { name: S3_PATH_STYLE_ACCESS, value: {{ .Values.objectStorage.external.pathStyleAccess | quote }} }
+            # The chart has no bucket job: the API creates the bucket if it is missing.
+            - { name: S3_CREATE_BUCKET, value: "true" }
+            - { name: DOCUMENT_MAX_FILE_SIZE, value: {{ .Values.documents.maxFileSize | quote }} }
+            - { name: DOCUMENT_MAX_REQUEST_SIZE, value: {{ .Values.documents.maxRequestSize | quote }} }
+            - { name: CHAT_PROVIDER, value: {{ .Values.chat.provider | quote }} }
+            - { name: ANTHROPIC_CHAT_MODEL, value: {{ .Values.chat.anthropicModel | quote }} }
+            - { name: OPENAI_CHAT_MODEL, value: {{ .Values.chat.openaiModel | quote }} }
+            - { name: CHAT_MAX_TOKENS, value: {{ .Values.chat.maxTokens | quote }} }
+            - name: ANTHROPIC_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ include "docquery.secretName" . }}, key: anthropic-api-key } }
+            - name: OPENAI_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ include "docquery.secretName" . }}, key: openai-api-key } }
+            - { name: EMBEDDING_PROVIDER, value: ollama }
+            - { name: OLLAMA_BASE_URL, value: {{ include "docquery.ollamaUrl" . | quote }} }
+            - { name: OLLAMA_EMBEDDING_MODEL, value: {{ .Values.ollama.embeddingModel | quote }} }
+            - { name: OLLAMA_EMBEDDING_KEEP_ALIVE, value: "-1m" }
+            - { name: DAILY_SPEND_LIMIT_USD, value: {{ .Values.usage.dailySpendLimitUsd | quote }} }
+            - { name: QUOTA_MAX_WORKSPACES_PER_USER, value: {{ .Values.usage.quotas.maxWorkspacesPerUser | quote }} }
+            - { name: QUOTA_DAILY_QUESTIONS_PER_USER, value: {{ .Values.usage.quotas.dailyQuestionsPerUser | quote }} }
+            - { name: QUOTA_DAILY_UPLOADS_PER_USER, value: {{ .Values.usage.quotas.dailyUploadsPerUser | quote }} }
+            - { name: QUOTA_MAX_DOCUMENTS_PER_WORKSPACE, value: {{ .Values.usage.quotas.maxDocumentsPerWorkspace | quote }} }
+            {{- with .Values.usage.prices }}
+            - { name: USAGE_PRICES, value: {{ . | quote }} }
+            {{- end }}
+            - { name: HEALTH_SHOW_DETAILS, value: never }
+            - { name: LOG_FORMAT, value: json }
+            - { name: DEPLOYMENT_ENVIRONMENT, value: {{ .Release.Namespace | quote }} }
+            - { name: TRACING_EXPORT_ENABLED, value: {{ .Values.telemetry.exportEnabled | quote }} }
+            - { name: LOGS_EXPORT_ENABLED, value: {{ .Values.telemetry.exportEnabled | quote }} }
+            - { name: TRACING_SAMPLING_PROBABILITY, value: {{ .Values.telemetry.samplingProbability | quote }} }
+            {{- with .Values.telemetry.tracesEndpoint }}
+            - { name: OTLP_TRACES_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+            {{- with .Values.telemetry.logsEndpoint }}
+            - { name: OTLP_LOGS_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+            - { name: JAVA_TOOL_OPTIONS, value: {{ .Values.apiService.javaToolOptions | quote }} }
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.apiService.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        # Uploads are spooled to disk before they are checked and stored.
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "docquery.selector" (list . "api-service") | nindent 4 }}
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+{{- if gt (int .Values.apiService.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "docquery.selector" (list . "api-service") | nindent 6 }}
+{{- end }}

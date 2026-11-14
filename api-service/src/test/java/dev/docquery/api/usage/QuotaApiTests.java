@@ -199,6 +199,71 @@ class QuotaApiTests extends ApiIntegrationTest {
 		assertThat(this.api.ask(this.user, workspaceId, conversationId, "Anything?")).hasStatusOk();
 	}
 
+	// --- Per-user question limit (Phase 9) --------------------------------------------------------
+
+	@Test
+	void anAdminCanLowerOrRaiseOneUsersDailyQuestionLimit() {
+		TestUser admin = TestUser.randomAdmin("question-admin");
+		UUID workspaceId = this.api.createWorkspace(this.user, "Questions");
+		UUID conversationId = this.api.createConversation(this.user, workspaceId);
+		setCounter("questions", 2);
+
+		assertThat(this.api.put(admin, "/api/admin/users/" + this.userId + "/question-limit", "{\"limit\":2}"))
+			.hasStatusOk()
+			.bodyJson()
+			.satisfies(json -> {
+				json.assertThat().extractingPath("$.questionLimitOverride").isEqualTo(2);
+				json.assertThat().extractingPath("$.questionLimit").isEqualTo(2);
+				json.assertThat().extractingPath("$.questionsToday").isEqualTo(2);
+			});
+		// Applies at once, to today's count too.
+		assertThat(this.api.ask(this.user, workspaceId, conversationId, "Anything?"))
+			.hasStatus(HttpStatus.TOO_MANY_REQUESTS)
+			.bodyJson()
+			.extractingPath("$.limit")
+			.isEqualTo(2);
+		assertThat(this.api.get(this.user, "/api/me/quotas")).bodyJson()
+			.extractingPath("$.questionsToday.remaining")
+			.isEqualTo(0);
+
+		// Raised above the default...
+		setCounter("questions", 50);
+		this.api.put(admin, "/api/admin/users/" + this.userId + "/question-limit", "{\"limit\":60}");
+		assertThat(this.api.ask(this.user, workspaceId, conversationId, "Anything?")).hasStatusOk();
+
+		// ... 0 = no limit, null = back to the default (50), which the user is over.
+		assertThat(this.api.put(admin, "/api/admin/users/" + this.userId + "/question-limit", "{\"limit\":0}"))
+			.bodyJson()
+			.extractingPath("$.questionLimit")
+			.isNull();
+		assertThat(this.api.put(admin, "/api/admin/users/" + this.userId + "/question-limit", "{\"limit\":null}"))
+			.bodyJson()
+			.satisfies(json -> {
+				json.assertThat().extractingPath("$.questionLimitOverride").isNull();
+				json.assertThat().extractingPath("$.questionLimit").isEqualTo(50);
+			});
+		UUID next = this.api.createConversation(this.user, workspaceId);
+		assertThat(this.api.ask(this.user, workspaceId, next, "Anything?")).hasStatus(HttpStatus.TOO_MANY_REQUESTS);
+	}
+
+	@Test
+	void onlyAdminsCanOverrideQuestionLimits() {
+		assertThat(this.api.put(this.user, "/api/admin/users/" + this.userId + "/question-limit", "{\"limit\":999}"))
+			.hasStatus(HttpStatus.FORBIDDEN);
+		TestUser admin = TestUser.randomAdmin("admin");
+		assertThat(this.api.put(admin, "/api/admin/users/" + this.userId + "/question-limit", "{\"limit\":-1}"))
+			.hasStatus(HttpStatus.BAD_REQUEST);
+		assertThat(this.api.put(admin, "/api/admin/users/" + UUID.randomUUID() + "/question-limit", "{\"limit\":5}"))
+			.hasStatus(HttpStatus.NOT_FOUND);
+	}
+
+	@Test
+	void myQuotasTellWhetherQuestionsArePausedPlatformWide() {
+		assertThat(this.api.get(this.user, "/api/me/quotas")).bodyJson()
+			.extractingPath("$.questionsPaused")
+			.isEqualTo(false);
+	}
+
 	// --- Upload limits ---------------------------------------------------------------------------
 
 	@Test

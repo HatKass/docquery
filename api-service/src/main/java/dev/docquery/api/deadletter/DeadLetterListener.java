@@ -47,7 +47,7 @@ class DeadLetterListener {
 
 	/** Not started by the one-off re-index command, like the status listener. */
 	@KafkaListener(id = "document-dead-letter", idIsGroup = false, topics = "${docquery.ingestion.topics.dead-letter}",
-			autoStartup = "#{!${docquery.reindex.run:false}}")
+			autoStartup = "#{!${docquery.reindex.run:false} && !${docquery.demo.reset.run:false}}")
 	void onDeadLetter(ConsumerRecord<String, String> record) {
 		JsonNode payload = parse(record.value());
 		UUID documentId = uuid(payload, "documentId");

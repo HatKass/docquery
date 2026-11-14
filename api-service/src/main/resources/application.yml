@@ -104,8 +104,14 @@ spring:
       api-key: ${ANTHROPIC_API_KEY:}
       chat:
         model: ${ANTHROPIC_CHAT_MODEL:claude-haiku-5-5}
-        temperature: ${CHAT_TEMPERATURE:0.1}
+        # No temperature: current Claude models (Haiku 5.5 included) reject non-default sampling
+        # parameters with HTTP 400. Grounding comes from the prompt, not from a low temperature.
         max-tokens: ${CHAT_MAX_TOKENS:1024}
+    # CHAT_PROVIDER=stub: DocQuery's own deterministic, extractive chat model (no AI, no cost) for the
+    # CI end-to-end tests and offline demos; see StubChatConfiguration. The name is recorded with answers.
+    stub:
+      chat:
+        model: docquery-stub
     retry:
       # A user is waiting: retry briefly, then report the outage instead of hanging.
       max-attempts: 2
@@ -210,9 +216,14 @@ docquery:
     # Console log format: text (readable, default from source) | json (ECS, one object per line; containers).
     console-format: ${LOG_FORMAT:text}
   demo:
-    # Seeds the demo users' memberships and "Demo workspace" (db/demo). Set
-    # DEMO_SEED_ENABLED=false in production.
+    # Seeds the demo users' memberships and "Demo workspace" (db/demo). Keep it on for the public demo
+    # (docs/deployment.md, "Safe public demo"); set DEMO_SEED_ENABLED=false for a private installation.
     seed-enabled: ${DEMO_SEED_ENABLED:true}
+    # Shared demo accounts (public demo): their workspaces, documents, conversations and today's counters
+    # are wiped by the demo reset (DemoResetCommand). Usage ledgers are kept: the spending cap still counts.
+    reset:
+      run: ${DEMO_RESET_RUN:false}
+      sample-dir: ${DEMO_SAMPLE_DIR:../sample-data}
   documents:
     # Largest accepted upload. Raise DOCUMENT_MAX_REQUEST_SIZE along with it.
     max-file-size: ${DOCUMENT_MAX_FILE_SIZE:25MB}
@@ -279,7 +290,11 @@ docquery:
       max-documents-per-workspace: ${QUOTA_MAX_DOCUMENTS_PER_WORKSPACE:100}
     # USD per 1M tokens, "model=input/output;...". Used for cost ESTIMATES only; verify against the
     # providers' pricing pages (values as of 2026-11). Models without a price show as "unpriced".
-    prices: "${USAGE_PRICES:llama3.2:3b=0/0;qwen2.5:7b=0/0;llama3.1:8b=0/0;nomic-embed-text=0/0;gpt-4.1-mini=0.40/1.60;text-embedding-3-small=0.02/0;claude-haiku-5-5=0.10/0.50;claude-sonnet-5-5=2.00/10.00}"
+    prices: "${USAGE_PRICES:docquery-stub=0/0;llama3.2:3b=0/0;qwen2.5:7b=0/0;llama3.1:8b=0/0;nomic-embed-text=0/0;gpt-4.1-mini=0.40/1.60;text-embedding-3-small=0.02/0;claude-haiku-5-5=0.10/0.50;claude-sonnet-5-5=2.00/10.00}"
+    # Platform-wide spending cap in USD per UTC day (chat + embeddings, estimated with the prices above).
+    # Once today's estimated cost reaches it, no question reaches the chat model until midnight UTC;
+    # users see a friendly message. 0 = no cap. A cloud chat model must have a price, or startup fails.
+    daily-spend-limit-usd: ${DAILY_SPEND_LIMIT_USD:0.05}
   reindex:
     # One-off maintenance command, see ReindexCommand (never set in normal operation).
     run: false

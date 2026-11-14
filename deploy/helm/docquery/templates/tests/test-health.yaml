@@ -1,0 +1,35 @@
+# helm test: the API and the web app answer inside the cluster, and metrics are not exposed through
+# the public paths of the ingress (only /actuator/health is routed there).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "docquery.name" . }}-test-health
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: health
+      image: {{ include "docquery.image" (list . "api-service") }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command: ["sh", "-c"]
+      args:
+        - |
+          set -e
+          base={{ include "docquery.name" . }}
+          wget -q -O - http://$base-api-service:8080/actuator/health/readiness | grep -q '"UP"'
+          echo "api-service ready"
+          wget -q -O - http://$base-frontend:8080/config.json | grep -q '"clientId":"docquery-frontend"'
+          echo "frontend serves its runtime configuration"
+          wget -q -O - http://$base-ingestion-worker:8081/actuator/health/readiness | grep -q '"UP"'
+          echo "ingestion-worker ready"
+      securityContext:
+        {{- toYaml .Values.containerSecurityContext | nindent 8 }}
+      resources:
+        requests: { cpu: 10m, memory: 32Mi }
+        limits: { memory: 128Mi }

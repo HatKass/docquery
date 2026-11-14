@@ -1,0 +1,66 @@
+{{- $name := printf "%s-frontend" (include "docquery.name" .) -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+    {{- include "docquery.selector" (list . "frontend") | nindent 4 }}
+spec:
+  replicas: {{ .Values.frontend.replicas }}
+  selector:
+    matchLabels:
+      {{- include "docquery.selector" (list . "frontend") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "docquery.selector" (list . "frontend") | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: frontend
+          image: {{ include "docquery.image" (list . "frontend") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            # Served to the browser as /config.json.
+            - { name: OIDC_AUTHORITY, value: {{ include "docquery.issuerUri" . | quote }} }
+            - { name: OIDC_CLIENT_ID, value: docquery-frontend }
+            - { name: DEMO_ACCOUNTS_HINT, value: {{ .Values.demo.accountsHint | quote }} }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.frontend.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml (omit .Values.containerSecurityContext "capabilities") | nindent 12 }}
+            # The caddy binary carries the cap_net_bind_service file capability: without it in the
+            # bounding set the kernel refuses to exec it, even though :8080 needs no privilege.
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_BIND_SERVICE"]
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "docquery.selector" (list . "frontend") | nindent 4 }}
+  ports:
+    - { name: http, port: 8080, targetPort: http }

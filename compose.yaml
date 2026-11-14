@@ -143,7 +143,7 @@ services:
         - >
           exec 3<>/dev/tcp/127.0.0.1/9000 &&
           printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
-          grep -q '"UP"' <&3
+          grep -m1 '"status"' <&3 | grep -q '"UP"'
 
   # --- Observability (ADR 0014) ------------------------------------------------
   # The services push traces (Tempo) and logs (Loki) over OTLP/HTTP; Prometheus pulls their metrics.
@@ -304,6 +304,7 @@ services:
       QUOTA_DAILY_QUESTIONS_PER_USER: ${QUOTA_DAILY_QUESTIONS_PER_USER:-50}
       QUOTA_DAILY_UPLOADS_PER_USER: ${QUOTA_DAILY_UPLOADS_PER_USER:-20}
       QUOTA_MAX_DOCUMENTS_PER_WORKSPACE: ${QUOTA_MAX_DOCUMENTS_PER_WORKSPACE:-100}
+      DAILY_SPEND_LIMIT_USD: ${DAILY_SPEND_LIMIT_USD:-0.05}
       ADMIN_ROLE: ${ADMIN_ROLE:-docquery-admin}
       # Observability (Phase 7): JSON logs, traces to Tempo, logs to Loki.
       LOG_FORMAT: ${LOG_FORMAT:-json}

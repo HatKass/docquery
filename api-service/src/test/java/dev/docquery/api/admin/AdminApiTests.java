@@ -79,7 +79,8 @@ class AdminApiTests extends ApiIntegrationTest {
 				new String[] { "POST", "/api/admin/dead-letters/" + id + "/retry", null },
 				new String[] { "POST", "/api/admin/dead-letters/" + id + "/dismiss", null },
 				new String[] { "GET", "/api/admin/users", null },
-				new String[] { "PUT", "/api/admin/users/" + id + "/workspace-limit", "{\"limit\":10}" });
+				new String[] { "PUT", "/api/admin/users/" + id + "/workspace-limit", "{\"limit\":10}" },
+				new String[] { "PUT", "/api/admin/users/" + id + "/question-limit", "{\"limit\":10}" });
 	}
 
 	/** Workspace OWNERs are not platform admins. */
@@ -116,6 +117,11 @@ class AdminApiTests extends ApiIntegrationTest {
 			json.assertThat().extractingPath("$.documentsByStatus.UPLOADED").asNumber().satisfies(n -> assertThat(n.intValue()).isPositive());
 			json.assertThat().extractingPath("$.documentsByStatus.FAILED").isNotNull();
 			json.assertThat().extractingPath("$.defaultWorkspaceLimit").isEqualTo(3);
+			json.assertThat().extractingPath("$.defaultQuestionLimit").isEqualTo(50);
+			json.assertThat().extractingPath("$.spend.spentToday").isNotNull();
+			// The test configuration has no spending cap.
+			json.assertThat().extractingPath("$.spend.limit").isNull();
+			json.assertThat().extractingPath("$.spend.reached").isEqualTo(false);
 		});
 	}
 

@@ -36,6 +36,29 @@ public final class UsageDtos {
 	}
 
 	/**
+	 * The caller's quotas plus whether the platform's daily AI budget is used up (questions paused for
+	 * everyone until {@code resetsAt}). The amounts are only shown to admins.
+	 */
+	public record MyQuotasResponse(QuotaStatus questionsToday, QuotaStatus uploadsToday, QuotaStatus workspaces,
+			Integer maxDocumentsPerWorkspace, Instant resetsAt, boolean questionsPaused) {
+
+		static MyQuotasResponse of(MyQuotas quotas, boolean questionsPaused) {
+			return new MyQuotasResponse(quotas.questionsToday(), quotas.uploadsToday(), quotas.workspaces(),
+					quotas.maxDocumentsPerWorkspace(), quotas.resetsAt(), questionsPaused);
+		}
+
+	}
+
+	/**
+	 * Today's estimated spend against the daily spending cap.
+	 *
+	 * @param limit {@code null} when there is no cap
+	 * @param reached whether questions are paused until {@code resetsAt}
+	 */
+	public record SpendStatus(BigDecimal spentToday, BigDecimal limit, boolean reached, Instant resetsAt) {
+	}
+
+	/**
 	 * Usage over a period (inclusive UTC days).
 	 *
 	 * @param unpricedModels models with usage but no configured price: their cost is not included

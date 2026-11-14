@@ -274,7 +274,15 @@ conversations and workspaces. See [ADR 0013](docs/adr/0013-usage-ledger-quotas-a
 | Documents per workspace | 100 | `QUOTA_MAX_DOCUMENTS_PER_WORKSPACE` | 409 `workspace-document-limit-reached` |
 
 Deleting conversations or documents does not give quota back; a rejected question or upload uses none.
-The chat shows "N of 50 questions left today".
+The chat shows "N of 50 questions left today". Admins can override the **daily question limit per
+user** as well as the workspace limit.
+
+**Daily spending cap** (cost safety for the public demo): `DAILY_SPEND_LIMIT_USD` (default USD 0.05, 0 =
+off). Before each question, today's estimated spend of the whole platform (UTC day, chat + embeddings) is
+compared with the cap; once reached, questions answer 503 `daily-spend-cap-reached` with `Retry-After`
+until midnight UTC, the chat shows a friendly notice and disables *Ask*, and the Admin page shows the
+spend against the cap. A cloud chat model without a price in `USAGE_PRICES` stops startup, so the cap
+can never count it as free. Details and cost numbers: [docs/deployment.md](docs/deployment.md#3-costs).
 
 **Where to see usage:** workspace owners get a **Usage & cost** card under *Members & settings*
 (per day, model and member). Platform admins (`admin` / `demo123`) get the **Admin** page: document
@@ -291,6 +299,7 @@ users with a per-user workspace limit override.
 | GET | `/api/admin/dead-letters?status=PENDING\|RETRIED\|DISMISSED\|ALL` | admin |
 | POST | `/api/admin/dead-letters/{id}/retry`, `/api/admin/dead-letters/{id}/dismiss` | admin |
 | GET / PUT | `/api/admin/users?q=`, `/api/admin/users/{userId}/workspace-limit` `{"limit": 10 \| 0 \| null}` | admin |
+| PUT | `/api/admin/users/{userId}/question-limit` `{"limit": 100 \| 0 \| null}` (daily questions) | admin |
 
 ## Observability
 
@@ -329,13 +338,35 @@ api-service ⇄ ingestion-worker. Chat questions are traced too (`chat answer` �
 Logs are readable text when run from source and ECS JSON in containers; set `LOG_FORMAT=json` to get
 JSON from source too. Metric labels never contain workspace/user ids or content.
 
+## Deployment
+
+| | How | Guide |
+|---|---|---|
+| **Single Linux server** (x86_64 or ARM64, e.g. Oracle Cloud Always Free Ampere A1) | Docker Compose behind **Caddy with automatic HTTPS**; one origin, allow-list routing (no metrics or Keycloak admin console on the internet) | [docs/deployment.md](docs/deployment.md) |
+| **Kubernetes** | Helm chart (2 api-service replicas, probes, non-root read-only pods, Ingress allow-list), tested on **kind** | [docs/deployment.md#5-kubernetes-helm-chart-tested-on-kind](docs/deployment.md#5-kubernetes-helm-chart-tested-on-kind) |
+
+Images are multi-arch (`docker buildx bake`, amd64 + arm64). The public demo uses **Claude Haiku 5.5**
+for answers and **nomic-embed-text on CPU** (Ollama container) for embeddings, protected by prepaid
+credits, a USD 0.05 daily spending cap, per-user quotas, safe demo accounts without the dev CLI client,
+and a nightly demo reset. Try the production stack on your laptop (stub chat model, no API key):
+
+```bash
+sh deploy/production/configure-local-trial.sh
+docker compose -f deploy/production/compose.yaml up -d --build --wait --wait-timeout 900
+sh deploy/production/smoke-test.sh https://localhost:8443   # then open https://localhost:8443 (owner / demo123)
+```
+
 ## Tests
 
 ```bash
 cd api-service && ./mvnw verify        # Testcontainers: pgvector Postgres, Kafka, SeaweedFS (S3), Keycloak; stub chat + embedding models (no Ollama needed)
 cd ingestion-worker && ./mvnw verify   # Testcontainers: Kafka, pgvector Postgres (api-service migrations), SeaweedFS; stub embedding model
 cd frontend && npm run test:ci         # Vitest
+cd frontend && npm run e2e             # Playwright against a running stack (frontend/e2e/README.md)
 ```
+
+CI also runs the Playwright suite against the production Compose stack with the stub chat model
+(`CHAT_PROVIDER=stub`), builds the images for amd64 and arm64, and lints the Helm chart.
 
 ## Key decisions so far
 
@@ -353,6 +384,9 @@ cd frontend && npm run test:ci         # Vitest
 - [ADR 0012](docs/adr/0012-grounded-answers-and-prompt-injection-hygiene.md): **Grounded answers over SSE**; documents are untrusted data in delimited blocks; citations validated and built server-side.
 - [ADR 0013](docs/adr/0013-usage-ledger-quotas-and-platform-admin.md): **Usage ledger + estimated costs**, quotas as atomic daily counters, a workspace-creation limit with admin override, and a **platform-admin Keycloak realm role**; dead letters consumed into an admin inbox.
 - [ADR 0014](docs/adr/0014-observability-otlp-prometheus-grafana.md): **OpenTelemetry traces across the outbox and Kafka** (trace context stored with each outbox event), Prometheus metrics, ECS JSON logs shipped to Loki over OTLP, Grafana with committed dashboards.
+- [ADR 0015](docs/adr/0015-testing-and-rag-evaluation.md): **Deterministic CI evaluation**, live model comparison, real-stack Playwright e2e.
+- [ADR 0016](docs/adr/0016-live-update-fan-out-with-postgres-listen-notify.md): **Live updates across replicas with PostgreSQL LISTEN/NOTIFY**, sent inside the changing transaction (delivered on commit only).
+- [ADR 0017](docs/adr/0017-deployment-vps-compose-caddy-and-helm.md): **One VPS with Compose + Caddy** for the demo, a **Helm chart** tested on kind, multi-arch images, layered cost safety.
 
 ## Roadmap
 
@@ -363,8 +397,8 @@ cd frontend && npm run test:ci         # Vitest
 5. ✅ RAG chat
 6. ✅ Usage & admin
 7. ✅ Observability
-8. Testing & evaluation
-9. Kubernetes & deployment
+8. ✅ Testing & evaluation
+9. ✅ Kubernetes & deployment
 10. Docs
 
 ---

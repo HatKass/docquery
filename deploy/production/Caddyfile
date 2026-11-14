@@ -1,0 +1,79 @@
+# Edge proxy for the production stack: automatic HTTPS (Let's Encrypt, or Caddy's own CA for
+# "localhost"), one public origin for everything. Routes:
+#
+#   /api/*                 -> api-service (every replica; SSE answers and live status unbuffered)
+#   /actuator/health*      -> api-service (liveness/readiness, no details)
+#   /actuator/*            -> 404: metrics and the rest stay inside the network (ADR 0014)
+#   /keycloak/realms/*     -> Keycloak login, tokens, OIDC discovery
+#   /keycloak/resources/*  -> Keycloak login page assets
+#   /keycloak/*            -> 404: the admin console is only on 127.0.0.1 (SSH tunnel)
+#   everything else        -> the Angular app (frontend container)
+{
+	email {$ACME_EMAIL}
+	# Containers resolve each other through Docker's DNS; never trust client-sent X-Forwarded-* headers.
+	servers {
+		trusted_proxies static private_ranges
+		client_ip_headers X-Forwarded-For
+	}
+}
+
+{$DOCQUERY_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	handle /actuator/health* {
+		reverse_proxy {
+			dynamic a api-service 8080 {
+				refresh 5s
+			}
+		}
+	}
+
+	handle /actuator* {
+		respond 404
+	}
+
+	handle /api/* {
+		reverse_proxy {
+			dynamic a api-service 8080 {
+				refresh 5s
+			}
+			lb_policy round_robin
+			lb_retries 2
+			# Streamed answers and live status (SSE): send every event at once.
+			flush_interval -1
+			health_uri /actuator/health/readiness
+			health_interval 10s
+		}
+	}
+
+	@keycloakPublic path /keycloak/realms/* /keycloak/resources/*
+	handle @keycloakPublic {
+		reverse_proxy keycloak:8080
+	}
+
+	handle /keycloak* {
+		respond 404
+	}
+
+	handle {
+		header {
+			X-Frame-Options DENY
+			# The SPA: its own scripts only, API and Keycloak on the same origin; blob: for the citation
+			# viewer's downloaded documents.
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		}
+		reverse_proxy frontend:8080
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

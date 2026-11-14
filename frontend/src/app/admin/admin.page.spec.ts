@@ -49,6 +49,15 @@ const user: AdminUser = {
   workspaceLimit: 3,
   questionsToday: 7,
   uploadsToday: 1,
+  questionLimitOverride: null,
+  questionLimit: 50,
+};
+
+const spend = {
+  spentToday: 0.012,
+  limit: 0.05,
+  reached: false,
+  resetsAt: '2026-11-15T00:00:00Z',
 };
 
 describe('AdminPage', () => {
@@ -68,7 +77,11 @@ describe('AdminPage', () => {
   });
 
   /** Answers every request the page makes on (re)load. */
-  function flushLoad(deadLetters: DeadLetter[] = [deadLetter], users: AdminUser[] = [user]) {
+  function flushLoad(
+    deadLetters: DeadLetter[] = [deadLetter],
+    users: AdminUser[] = [user],
+    spendStatus: typeof spend = spend,
+  ) {
     http.expectOne('/api/admin/overview').flush({
       documentsByStatus: {
         UPLOADED: 1,
@@ -82,6 +95,8 @@ describe('AdminPage', () => {
       users: 4,
       workspaces: 2,
       defaultWorkspaceLimit: 3,
+      defaultQuestionLimit: 50,
+      spend: spendStatus,
     });
     http.expectOne('/api/admin/usage?days=30').flush({
       ...REPORT,
@@ -212,6 +227,81 @@ describe('AdminPage', () => {
     expect(el.querySelector('[data-testid="admin-notice"]')?.textContent).toContain(
       'still being processed',
     );
+  });
+
+  describe('daily spending cap', () => {
+    it("shows today's estimated spend against the cap", async () => {
+      const { el } = await open();
+      const tile = el.querySelector('[data-testid="admin-spend"]')!;
+      expect(tile.textContent).toContain('$0.012');
+      expect(tile.textContent).toContain('of $0.050 daily cap');
+      expect(tile.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('24');
+    });
+
+    it('says when the cap is reached and questions are paused', async () => {
+      const fixture = TestBed.createComponent(AdminPage);
+      fixture.detectChanges();
+      flushLoad([deadLetter], [user], { ...spend, spentToday: 0.051, reached: true });
+      await settle();
+      await fixture.whenStable();
+      const tile = (fixture.nativeElement as HTMLElement).querySelector('[data-testid="admin-spend"]')!;
+      expect(tile.textContent).toContain('Cap reached: questions are paused for everyone');
+    });
+  });
+
+  describe('daily question limit', () => {
+    const saveQuestionLimit = (el: HTMLElement) =>
+      el.querySelector<HTMLButtonElement>('[data-testid="question-limit-save"]')!;
+
+    it("overrides and restores one user's daily question limit", async () => {
+      const { fixture, el } = await open();
+      el.querySelector<HTMLInputElement>('#qlimit-u9')!.value = '100';
+      saveQuestionLimit(el).click();
+
+      const request = http.expectOne({ method: 'PUT', url: '/api/admin/users/u9/question-limit' });
+      expect(request.request.body).toEqual({ limit: 100 });
+      const raised = { ...user, questionLimitOverride: 100, questionLimit: 100 };
+      request.flush(raised);
+      await settle();
+      flushLoad([deadLetter], [raised]);
+      await settle();
+      await fixture.whenStable();
+      expect(el.querySelector('[data-testid="admin-notice"]')?.textContent).toContain(
+        'max may ask 100 questions per day',
+      );
+      expect(el.querySelector('#qlimit-effective-u9')?.textContent).toContain('100 per day');
+
+      el.querySelector<HTMLButtonElement>('[data-testid="question-limit-default"]')!.click();
+      const restore = http.expectOne({ method: 'PUT', url: '/api/admin/users/u9/question-limit' });
+      expect(restore.request.body).toEqual({ limit: null });
+      restore.flush(user);
+      await settle();
+      flushLoad();
+      await settle();
+    });
+
+    it('asks first when the new limit stops the user for the rest of the day', async () => {
+      const { fixture, el } = await open();
+      el.querySelector<HTMLInputElement>('#qlimit-u9')!.value = '5';
+      saveQuestionLimit(el).click();
+      await settle();
+
+      expect(confirmDialog.title()).toBe("Stop Max Member's questions for today?");
+      expect(confirmDialog.message()).toContain('already asked 7 questions today');
+      confirmDialog.cancel().click();
+      await settle();
+      await fixture.whenStable();
+      http.expectNone({ method: 'PUT', url: '/api/admin/users/u9/question-limit' });
+    });
+
+    it('rejects a negative limit without calling the API', async () => {
+      const { el } = await open();
+      el.querySelector<HTMLInputElement>('#qlimit-u9')!.value = '-1';
+      saveQuestionLimit(el).click();
+      await settle();
+      http.expectNone({ method: 'PUT', url: '/api/admin/users/u9/question-limit' });
+      expect(el.querySelector('[data-testid="admin-notice"]')?.textContent).toContain('0 or more');
+    });
   });
 
   it('overrides and restores a workspace limit', async () => {

@@ -38,9 +38,21 @@ Uploaded files are deleted again, and the roles test deletes the workspace it cr
 leave their conversations in the demo workspace and use about 2 of the owner's 50 daily questions per
 run. The tests do not rely on the demo data being unchanged: they create what they need.
 
-## Why not in CI (yet)
+## In CI: the production stack with the stub chat model
 
-The journey needs a chat model that follows the grounding rules; a model small enough for a CI runner
-is not reliable enough, and a cloud model would need a secret and cost money per run. CI type-checks
-the suite (`npm run e2e:typecheck`); running it in CI with a deterministic stub chat model needs a
-stub provider in api-service and is a follow-up.
+CI (`e2e` job) starts the **production** Compose stack (`deploy/production`) on `https://localhost:8443`:
+Caddy with its own CA, Keycloak in production mode with the production realm, two api-service replicas,
+CPU embeddings in Ollama, and `CHAT_PROVIDER=stub`: api-service's deterministic extractive model, which
+quotes the best-matching source sentence with its citation. Retrieval, streaming, citations and storage
+are real; the answers are deterministic, need no API key and cost nothing. The same run locally:
+
+```bash
+sh deploy/production/configure-local-trial.sh
+docker compose -f deploy/production/compose.yaml up -d --build --wait --wait-timeout 900
+cd frontend
+E2E_BASE_URL=https://localhost:8443 E2E_KEYCLOAK_URL=https://localhost:8443/keycloak/realms/docquery \
+  E2E_WORKER_HEALTH_URL=none E2E_IGNORE_HTTPS_ERRORS=1 NODE_TLS_REJECT_UNAUTHORIZED=0 npm run e2e
+```
+
+`E2E_IGNORE_HTTPS_ERRORS` lets the browser accept Caddy's local certificate; `E2E_WORKER_HEALTH_URL=none`
+skips the worker check (not published in production; Compose waits for it).

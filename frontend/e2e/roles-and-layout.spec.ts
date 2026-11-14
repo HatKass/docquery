@@ -53,14 +53,16 @@ test.describe('layout and accessibility', () => {
   test('workspace pages @responsive', async ({ page }) => {
     await signIn(page, OWNER);
     // Each page once its data is shown (not "network idle": the library keeps a live status stream open).
-    const pages: [string, string][] = [
-      ['/workspaces', 'workspace-list'],
-      [`/workspaces/${DEMO_WORKSPACE_ID}`, 'document-table'],
-      [`/workspaces/${DEMO_WORKSPACE_ID}/chat`, 'question-input'],
+    // The library shows a table or, in a fresh installation, its empty state: either means it loaded.
+    const pages: [string, string[]][] = [
+      ['/workspaces', ['workspace-list']],
+      [`/workspaces/${DEMO_WORKSPACE_ID}`, ['document-table', 'no-documents']],
+      [`/workspaces/${DEMO_WORKSPACE_ID}/chat`, ['question-input']],
     ];
     for (const [path, content] of pages) {
       await page.goto(path);
-      await expect(page.getByTestId(content)).toBeVisible();
+      const shown = content.map((id) => page.getByTestId(id));
+      await expect(shown.reduce((all, one) => all.or(one)).first()).toBeVisible();
       await expectNoHorizontalScroll(page);
       await expectNoSeriousAccessibilityViolations(page);
     }

@@ -102,6 +102,23 @@ class QuotaRepository {
 			.single();
 	}
 
+	/** The user's admin override of the daily question limit, {@code null} when the default applies. */
+	Integer questionLimitOverride(UUID userId) {
+		return this.jdbc.sql("SELECT question_limit_override FROM app_user WHERE id = :userId")
+			.param("userId", userId)
+			.query((rs, i) -> rs.getObject("question_limit_override", Integer.class))
+			.optional()
+			.orElse(null);
+	}
+
+	/** @return whether the user exists */
+	boolean setQuestionLimitOverride(UUID userId, Integer limit) {
+		return this.jdbc.sql("UPDATE app_user SET question_limit_override = :limit WHERE id = :userId")
+			.param("limit", limit, java.sql.Types.INTEGER)
+			.param("userId", userId)
+			.update() == 1;
+	}
+
 	/** @return whether the user exists */
 	boolean setWorkspaceLimitOverride(UUID userId, Integer limit) {
 		return this.jdbc.sql("UPDATE app_user SET workspace_limit_override = :limit WHERE id = :userId")

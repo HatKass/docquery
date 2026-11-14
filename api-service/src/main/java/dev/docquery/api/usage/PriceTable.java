@@ -61,8 +61,26 @@ public final class PriceTable {
 		return new PriceTable(prices);
 	}
 
+	/**
+	 * The price of a model. Providers may report a more specific id than the one configured (a dated
+	 * snapshot such as {@code claude-haiku-5-5-20261001} for {@code claude-haiku-5-5}, or
+	 * {@code llama3.2:3b-instruct} for {@code llama3.2:3b}): then the longest configured name that the
+	 * reported id extends by a {@code -} or {@code :} suffix is used.
+	 */
 	public Optional<Price> find(String model) {
-		return Optional.ofNullable(this.prices.get(model));
+		if (model == null) {
+			return Optional.empty();
+		}
+		Price exact = this.prices.get(model);
+		if (exact != null) {
+			return Optional.of(exact);
+		}
+		return this.prices.entrySet()
+			.stream()
+			.filter(e -> model.length() > e.getKey().length() && model.startsWith(e.getKey())
+					&& (model.charAt(e.getKey().length()) == '-' || model.charAt(e.getKey().length()) == ':'))
+			.max(java.util.Comparator.comparingInt(e -> e.getKey().length()))
+			.map(Map.Entry::getValue);
 	}
 
 	/** Estimated USD cost, or empty if the model has no configured price. */

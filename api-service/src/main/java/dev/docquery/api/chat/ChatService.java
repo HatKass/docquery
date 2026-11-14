@@ -17,6 +17,7 @@ import dev.docquery.api.chat.ConversationRepository.NewMessage;
 import dev.docquery.api.common.error.ApiException;
 import dev.docquery.api.retrieval.ChunkRetriever;
 import dev.docquery.api.usage.QuotaService;
+import dev.docquery.api.usage.SpendingCap;
 import dev.docquery.api.usage.UsageLedger;
 import dev.docquery.api.user.CurrentUser;
 import dev.docquery.api.workspace.WorkspaceAccess;
@@ -51,10 +52,13 @@ public class ChatService {
 
 	private final ChatMetrics metrics;
 
+	private final SpendingCap spendingCap;
+
 	ChatService(ConversationRepository conversations, WorkspaceAccess access, ChunkRetriever retriever,
 			ChatModel chatModel, ChatProperties properties, TransactionTemplate transactions,
 			@Qualifier("applicationTaskExecutor") AsyncTaskExecutor executor, QueryRewriter rewriter,
-			QuotaService quotas, UsageLedger ledger, ChatMetrics metrics) {
+			QuotaService quotas, UsageLedger ledger, ChatMetrics metrics, SpendingCap spendingCap) {
+		this.spendingCap = spendingCap;
 		this.metrics = metrics;
 		this.quotas = quotas;
 		this.ledger = ledger;
@@ -100,7 +104,8 @@ public class ChatService {
 	 * Stores the question, then streams the answer as Server-Sent Events (see {@link AnswerStream}).
 	 * Access, the conversation and the question are checked before the stream opens, so those errors
 	 * are ordinary ProblemDetail responses. The question counts against the asker's daily quota in the
-	 * same transaction that stores it (429 once the quota is used up).
+	 * same transaction that stores it (429 once the quota is used up). Once the platform's daily spending
+	 * cap is reached, questions are refused (503) before anything is stored or counted.
 	 */
 	public SseEmitter ask(UUID workspaceId, UUID conversationId, String question, CurrentUser user) {
 		this.access.require(workspaceId, user, WorkspaceRole.VIEWER);
@@ -109,6 +114,7 @@ public class ChatService {
 			throw ApiException.unprocessable("question-too-long",
 					"Questions can be at most " + this.properties.maxQuestionLength() + " characters long.");
 		}
+		this.spendingCap.requireBudget();
 		MessageResponse stored = this.transactions.execute(status -> {
 			this.conversations.lock(workspaceId, user.id(), conversationId).orElseThrow(() -> notFound(conversationId));
 			this.quotas.countQuestion(user.id());

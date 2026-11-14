@@ -114,13 +114,17 @@ class QueryRewriter {
 
 	/**
 	 * The provider's own default options (so its configured model and settings are kept), made
-	 * deterministic and short. Generic options without a model would override the configured model
-	 * with nothing, which Ollama rejects.
+	 * as deterministic as the provider allows, and short. Generic options without a model would override
+	 * the configured model with nothing, which Ollama rejects. The temperature is only lowered when the
+	 * provider is configured with one: current Claude models reject any non-default temperature (400).
 	 */
 	private ChatOptions options() {
 		ChatOptions defaults = this.chatModel.getDefaultOptions();
 		ChatOptions.Builder<?> builder = (defaults != null) ? defaults.mutate() : ChatOptions.builder();
-		return builder.temperature(0.0).maxTokens(80).build();
+		if (defaults != null && defaults.getTemperature() != null) {
+			builder.temperature(0.0);
+		}
+		return builder.maxTokens(80).build();
 	}
 
 	/** First non-empty line, without labels or quotes, at most {@link #MAX_QUERY_LENGTH} characters. */

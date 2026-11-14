@@ -43,6 +43,9 @@ public class TestcontainersConfiguration {
 			registry.add("docquery.retrieval.min-similarity", () -> "0.2");
 			// Prices for the stub models, so cost estimates are exercised (USD per 1M tokens).
 			registry.add("docquery.usage.prices", () -> StubChatModel.MODEL + "=1/2;" + StubEmbeddingModel.MODEL + "=0.5/0");
+			// The shared test database accumulates usage from the whole suite: no cap here. SpendingCapTests
+			// covers the cap with its own instances on a day of its own.
+			registry.add("docquery.usage.daily-spend-limit-usd", () -> "0");
 		};
 	}
 

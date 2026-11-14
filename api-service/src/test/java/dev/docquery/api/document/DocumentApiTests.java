@@ -1,10 +1,12 @@
 package dev.docquery.api.document;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -280,6 +282,9 @@ class DocumentApiTests extends ApiIntegrationTest {
 		this.statusService.transition(id, DocumentStatus.EXTRACTING, null, null, null);
 		this.api.delete(this.member, documents() + "/" + id);
 
+		// Delivered through PostgreSQL NOTIFY (fan-out to every replica): asynchronous, within milliseconds.
+		await().atMost(Duration.ofSeconds(10))
+			.until(() -> stream.getResponse().getContentAsString(StandardCharsets.UTF_8).contains("document.deleted"));
 		String events = stream.getResponse().getContentAsString(StandardCharsets.UTF_8);
 		assertThat(events).contains("event:ready")
 			.contains("event:document.created")
@@ -298,10 +303,15 @@ class DocumentApiTests extends ApiIntegrationTest {
 
 		UUID otherWorkspace = this.api.createWorkspace(this.member, "Elsewhere");
 		this.api.uploadDocument(this.member, otherWorkspace, "secret.pdf", SampleFiles.pdf());
+		// A change in this workspace afterwards: once it has arrived, the other one would have too.
+		this.api.uploadDocument(this.member, this.workspaceId, "marker.pdf", SampleFiles.pdf());
+		await().atMost(Duration.ofSeconds(10))
+			.until(() -> stream.getResponse().getContentAsString(StandardCharsets.UTF_8).contains("marker.pdf"));
 
-		assertThat(stream.getResponse().getContentAsString(StandardCharsets.UTF_8)).contains("event:ready")
-			.doesNotContain("secret.pdf")
-			.doesNotContain("document.created");
+		String events = stream.getResponse().getContentAsString(StandardCharsets.UTF_8);
+		assertThat(events).contains("event:ready").doesNotContain("secret.pdf").doesNotContain(otherWorkspace.toString());
+		// Exactly one creation: the marker's.
+		assertThat(events.split("event:document.created", -1)).hasSize(2);
 	}
 
 	@Test
@@ -312,7 +322,7 @@ class DocumentApiTests extends ApiIntegrationTest {
 		UUID viewerId = this.api.signIn(this.viewer);
 		this.api.delete(this.owner, "/api/workspaces/" + this.workspaceId + "/members/" + viewerId);
 
-		assertThat(this.streams.subscriberCount(this.workspaceId)).isZero();
+		await().atMost(Duration.ofSeconds(10)).until(() -> this.streams.subscriberCount(this.workspaceId) == 0);
 	}
 
 	private MvcResult openStream(TestUser user) throws Exception {

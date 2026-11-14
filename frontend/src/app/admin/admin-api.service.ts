@@ -47,6 +47,11 @@ export class AdminApi {
     return this.http.get<AdminUser[]>('/api/admin/users', { params: query ? { q: query } : {} });
   }
 
+  /** Daily questions; null restores the default; 0 means no limit. */
+  setQuestionLimit(userId: string, limit: number | null): Observable<AdminUser> {
+    return this.http.put<AdminUser>(`/api/admin/users/${userId}/question-limit`, { limit });
+  }
+
   /** null restores the default; 0 means no limit. */
   setWorkspaceLimit(userId: string, limit: number | null): Observable<AdminUser> {
     return this.http.put<AdminUser>(`/api/admin/users/${userId}/workspace-limit`, { limit });

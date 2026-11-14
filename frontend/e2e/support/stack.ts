@@ -49,10 +49,17 @@ export async function callApi(page: Page, method: string, path: string, data?: u
   return response;
 }
 
-/** A sample document from /sample-data under a unique name, so runs never collide. */
+/**
+ * A sample document from /sample-data under a unique name, so runs never collide. Text files also get
+ * unique content: the API rejects a second upload of identical bytes (e.g. the copy the demo reset put
+ * into the demo workspace) as a duplicate.
+ */
 export function sampleFile(fileName: string, mimeType: string): { name: string; mimeType: string; buffer: Buffer } {
-  const buffer = readFileSync(resolve(__dirname, '..', '..', '..', 'sample-data', fileName));
+  const original = readFileSync(resolve(__dirname, '..', '..', '..', 'sample-data', fileName));
   const stamp = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const buffer = mimeType.startsWith('text/')
+    ? Buffer.concat([original, Buffer.from(`\n\n<!-- e2e copy ${stamp} -->\n`)])
+    : original;
   return { name: `e2e-${stamp}-${fileName}`, mimeType, buffer };
 }
 

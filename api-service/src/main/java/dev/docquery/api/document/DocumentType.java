@@ -29,6 +29,10 @@ public enum DocumentType {
 		return this.mediaType;
 	}
 
+	public Set<String> extensions() {
+		return this.extensions;
+	}
+
 	public boolean isText() {
 		return this == TEXT || this == MARKDOWN;
 	}

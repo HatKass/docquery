@@ -14,6 +14,8 @@ export interface MyQuotas {
   maxDocumentsPerWorkspace: number | null;
   /** Midnight UTC, when the daily counters start again. */
   resetsAt: string;
+  /** The platform's daily AI budget is used up: nobody can ask until resetsAt. */
+  questionsPaused: boolean;
 }
 
 export type UsageKind = 'CHAT' | 'EMBEDDING';

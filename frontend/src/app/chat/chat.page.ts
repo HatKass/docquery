@@ -190,6 +190,13 @@ interface PendingAnswer {
               <p class="mx-4 mb-2 rounded-md bg-red-50 p-2 text-sm text-red-800" role="alert" data-testid="chat-error">{{ error() }}</p>
             }
 
+            @if (questionsPaused()) {
+              <p class="mx-4 mb-2 rounded-md bg-amber-50 p-2 text-sm text-amber-900" role="status" data-testid="questions-paused">
+                This demo has used up its AI budget for today, so questions are paused until midnight UTC.
+                Your documents and earlier answers are still here.
+              </p>
+            }
+
             <form class="flex items-end gap-2 border-t border-slate-200 p-3" (submit)="$event.preventDefault(); send()">
               <label for="question" class="sr-only">Your question</label>
               <textarea
@@ -219,7 +226,7 @@ interface PendingAnswer {
                   type="submit"
                   class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
                   data-testid="send"
-                  [disabled]="!draft().trim()"
+                  [disabled]="!draft().trim() || questionsPaused()"
                 >
                   Ask
                 </button>
@@ -308,6 +315,8 @@ export class ChatPage {
   protected readonly messagesError = signal<string | null>(null);
   /** The daily question quota; null while unknown or when there is no limit. */
   protected readonly questionQuota = signal<QuotaStatus | null>(null);
+  /** The platform's daily AI budget is used up: nobody can ask until midnight UTC. */
+  protected readonly questionsPaused = signal(false);
   protected readonly notFound = signal(false);
   protected readonly readyCount = signal<number | null>(null);
   /** Phones and tablets only: whether the conversation list is expanded. */
@@ -423,7 +432,7 @@ export class ChatPage {
   /** Sends the draft; a conversation is created on the first question. */
   async send(): Promise<void> {
     const question = this.draft().trim();
-    if (!question || this.streaming()) {
+    if (!question || this.streaming() || this.questionsPaused()) {
       return;
     }
     this.error.set(null);
@@ -547,6 +556,7 @@ export class ChatPage {
     try {
       const quotas = await firstValueFrom(this.usage.myQuotas());
       this.questionQuota.set(quotas.questionsToday.limit === null ? null : quotas.questionsToday);
+      this.questionsPaused.set(quotas.questionsPaused === true);
     } catch {
       this.questionQuota.set(null);
     }

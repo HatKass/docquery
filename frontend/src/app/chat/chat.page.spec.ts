@@ -201,6 +201,23 @@ describe('ChatPage', () => {
     );
   });
 
+  it('explains that questions are paused when the daily AI budget is used up', async () => {
+    const fixture = await open([], [], { ...QUOTAS, questionsPaused: true });
+    const notice = el(fixture).querySelector('[data-testid="questions-paused"]');
+    expect(notice?.textContent).toContain('used up its AI budget for today');
+    expect(notice?.getAttribute('role')).toBe('status');
+    const input = el(fixture).querySelector<HTMLTextAreaElement>('[data-testid="question-input"]')!;
+    input.value = 'Anything?';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el(fixture).querySelector<HTMLButtonElement>('[data-testid="send"]')!.disabled).toBe(true);
+  });
+
+  it('shows no pause notice while the budget lasts', async () => {
+    const fixture = await open();
+    expect(el(fixture).querySelector('[data-testid="questions-paused"]')).toBeNull();
+  });
+
   it('shows the history of the most recent conversation with clickable citations', async () => {
     const fixture = await open(
       [{ id: 'c1', title: 'Leave' }],

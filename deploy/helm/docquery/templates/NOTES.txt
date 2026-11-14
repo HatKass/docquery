@@ -1,0 +1,18 @@
+DocQuery {{ .Chart.AppVersion }} is starting in namespace {{ .Release.Namespace }}.
+
+  App:        {{ .Values.publicUrl }}
+  Sign in:    {{ .Values.demo.accountsHint | default "(no demo accounts advertised)" }}
+  Chat model: {{ .Values.chat.provider }}{{ if eq .Values.chat.provider "anthropic" }} ({{ .Values.chat.anthropicModel }}){{ end }} - daily spending cap USD {{ .Values.usage.dailySpendLimitUsd }}
+
+Watch the pods (first start pulls the embedding model and takes a few minutes):
+  kubectl -n {{ .Release.Namespace }} get pods -w
+
+Smoke test (health through the in-cluster services):
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+Secrets (generated where values were empty):
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "docquery.secretName" . }} -o jsonpath='{.data.admin-password}' | base64 -d
+
+Keycloak admin console (not routed by the ingress):
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "docquery.name" . }}-keycloak 8180:8080
+  -> http://localhost:8180/keycloak/admin  (user "admin", password: key keycloak-admin-password)

@@ -166,6 +166,14 @@ class DocumentRepository {
 			.optional();
 	}
 
+	/** Deletes every document of a workspace; returns their ids. */
+	List<UUID> deleteAll(UUID workspaceId) {
+		return this.jdbc.sql("DELETE FROM document WHERE workspace_id = :workspaceId RETURNING id")
+			.param("workspaceId", workspaceId)
+			.query(UUID.class)
+			.list();
+	}
+
 	/** Row-locks the document for the rest of the transaction (serializes concurrent status changes). */
 	Optional<StatusRow> lockStatus(UUID documentId) {
 		return this.jdbc.sql("SELECT workspace_id, status FROM document WHERE id = :id FOR UPDATE")

@@ -288,6 +288,27 @@ public class DocumentService {
 		deleteQuietly(key);
 	}
 
+	/**
+	 * Maintenance (demo reset): deletes every document of a workspace with its chunks and stored files,
+	 * without an access check. Live streams are told about each deletion.
+	 * @return the number of documents deleted
+	 */
+	public int deleteAllForMaintenance(UUID workspaceId) {
+		List<UUID> deleted = this.transactions.execute(status -> {
+			List<UUID> ids = this.documents.deleteAll(workspaceId);
+			ids.forEach(id -> this.events.publishEvent(DocumentChangedEvent.deleted(workspaceId, id)));
+			return ids;
+		});
+		String prefix = workspacePrefix(workspaceId);
+		try {
+			this.storage.deleteAll(prefix);
+		}
+		catch (RuntimeException ex) {
+			log.error("Could not delete stored files under '{}'; remove them manually", prefix, ex);
+		}
+		return deleted.size();
+	}
+
 	/** Removes all stored files of a deleted workspace (its rows are already gone by cascade). */
 	@TransactionalEventListener(fallbackExecution = true)
 	void onWorkspaceDeleted(WorkspaceEvents.WorkspaceDeleted event) {

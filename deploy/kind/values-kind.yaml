@@ -1,0 +1,41 @@
+# Overrides for a local kind cluster (deploy/kind/README.md). Not for real deployments: fixed demo
+# passwords, the stub chat model, plain HTTP on localhost.
+publicUrl: http://localhost:8088
+
+image:
+  registry: docquery
+  tag: local
+  # Images are loaded into the node with "kind load docker-image".
+  pullPolicy: IfNotPresent
+
+secrets:
+  demoPassword: demo123
+  demoOwnerPassword: demo123
+  adminPassword: demo123
+
+chat:
+  # No API key, no cost: DocQuery's deterministic extractive stub.
+  provider: stub
+
+usage:
+  quotas:
+    maxWorkspacesPerUser: 3
+    dailyQuestionsPerUser: 200
+    dailyUploadsPerUser: 50
+    maxDocumentsPerWorkspace: 50
+
+demo:
+  accountsHint: "owner, member, viewer (password demo123)"
+
+apiService:
+  # Two replicas: shows (and the smoke test checks) that live updates reach both.
+  replicas: 2
+
+ingress:
+  className: traefik
+  host: localhost
+
+postgres: { storage: 1Gi }
+kafka: { storage: 1Gi }
+objectStorage: { storage: 1Gi }
+ollama: { storage: 1Gi }

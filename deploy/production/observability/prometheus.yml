@@ -1,0 +1,35 @@
+# Production Prometheus (profile "observability"): scrapes every replica inside the Docker network.
+# /actuator/prometheus is never routed by Caddy, so only this Prometheus can read it (ADR 0014).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: api-service
+    metrics_path: /actuator/prometheus
+    # One target per replica (docker compose ... --scale / API_REPLICAS).
+    dns_sd_configs:
+      - names: ["api-service"]
+        type: A
+        port: 8080
+    relabel_configs:
+      - target_label: mode
+        replacement: container
+
+  - job_name: ingestion-worker
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: ["ingestion-worker"]
+        type: A
+        port: 8081
+    relabel_configs:
+      - target_label: mode
+        replacement: container
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: tempo
+    static_configs:
+      - targets: ["tempo:3200"]

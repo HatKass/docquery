@@ -1,0 +1,51 @@
+# Static file server for the SPA inside the frontend image. Plain HTTP on :8080; HTTPS, routing of
+# /api and /auth, and the /actuator block live in the edge proxy (deploy/production/Caddyfile or the
+# Kubernetes ingress).
+{
+	admin off
+	auto_https off
+	# No persistent state is needed for a static site.
+	storage file_system /tmp/caddy
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+
+	# Runtime configuration for the SPA (Keycloak issuer and client id), from the container environment.
+	handle /config.json {
+		header Content-Type application/json
+		header Cache-Control "no-store"
+		respond `{"authority":"{$OIDC_AUTHORITY}","clientId":"{$OIDC_CLIENT_ID}","demoAccounts":"{$DEMO_ACCOUNTS_HINT}"}` 200
+	}
+
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# Never SPA routes. When an ingress sends blocked paths here (/actuator/prometheus, /keycloak/admin),
+	# answer 404 instead of the index.html fallback, so a blocked path looks blocked.
+	@backendPaths path /actuator /actuator/* /keycloak /keycloak/*
+	handle @backendPaths {
+		respond 404
+	}
+
+	handle {
+		# Hashed bundles (main-ABCD1234.js) can be cached forever; everything else, index.html above all,
+		# is revalidated, or a new deployment would not show up.
+		@hashed path_regexp -[0-9A-Z]{8}\.(js|css)$
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		@unhashed not path_regexp -[0-9A-Z]{8}\.(js|css)$
+		header @unhashed Cache-Control "no-cache"
+		# Client-side routes (/workspaces/..., /auth/callback) fall back to the SPA.
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+		-Server
+	}
+}

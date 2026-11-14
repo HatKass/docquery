@@ -1,0 +1,468 @@
+# DocQuery production stack for a single Linux server (x86_64 or ARM64), behind Caddy with automatic
+# HTTPS. Guide: docs/deployment.md. Everything runs in one private Docker network; only Caddy is
+# reachable from the internet (ports 80/443). Admin tools (Keycloak console, Postgres, Grafana) listen
+# on 127.0.0.1 only and are reached through an SSH tunnel.
+#
+#   cp deploy/production/env.example deploy/production/.env    # then fill in / generate secrets
+#   docker compose -f deploy/production/compose.yaml up -d     # pull (or build) and start
+#   docker compose -f deploy/production/compose.yaml --profile observability up -d   # + Grafana stack
+#   docker compose -f deploy/production/compose.yaml --profile tools run --rm demo-reset
+#
+# Compose reads deploy/production/.env (next to this file). Required secrets use ${VAR:?...}: Compose
+# refuses to start without them, so no default password can reach a server.
+#
+# Images: DOCQUERY_IMAGE_PREFIX/<service>:DOCQUERY_VERSION, multi-arch (amd64 + arm64), built with
+# docker buildx bake (docker-bake.hcl) or on the server itself with "docker compose ... build".
+# Third-party images are pinned to exact versions that exist for both architectures.
+
+# Its own project name, so it never collides with the local development stack (compose.yaml, "docquery").
+name: docquery-prod
+
+x-logging: &logging
+  # Bounded container logs: a small server must never fill its disk with logs.
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-healthcheck-defaults: &healthcheck-defaults
+  interval: 15s
+  timeout: 5s
+  retries: 12
+  start_period: 30s
+
+# Settings api-service and the demo-reset command share.
+x-api-environment: &api-environment
+  DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-docquery}
+  DB_USERNAME: ${POSTGRES_USER:-docquery}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/production/.env}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+  KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+  # Tokens carry the public URL as issuer; signing keys are fetched inside the Docker network.
+  OIDC_ISSUER_URI: ${DOCQUERY_PUBLIC_URL:-https://${DOCQUERY_DOMAIN:?set DOCQUERY_DOMAIN}}/keycloak/realms/docquery
+  OIDC_JWK_SET_URI: http://keycloak:8080/keycloak/realms/docquery/protocol/openid-connect/certs
+  CORS_ALLOWED_ORIGINS: ${DOCQUERY_PUBLIC_URL:-https://${DOCQUERY_DOMAIN}}
+  # Public demo: demo users and "Demo workspace" are seeded (docs/deployment.md, "Safe public demo").
+  DEMO_SEED_ENABLED: ${DEMO_SEED_ENABLED:-true}
+  S3_ENDPOINT: http://object-storage:8333
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-docquery}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY}
+  S3_REGION: ${S3_REGION:-us-east-1}
+  S3_BUCKET: ${S3_BUCKET:-docquery-documents}
+  DOCUMENT_MAX_FILE_SIZE: ${DOCUMENT_MAX_FILE_SIZE:-10MB}
+  DOCUMENT_MAX_REQUEST_SIZE: ${DOCUMENT_MAX_REQUEST_SIZE:-11MB}
+  # Chat: a cloud model (default Claude Haiku 5.5); embeddings: nomic-embed-text on CPU (Ollama below).
+  CHAT_PROVIDER: ${CHAT_PROVIDER:-anthropic}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ANTHROPIC_CHAT_MODEL: ${ANTHROPIC_CHAT_MODEL:-claude-haiku-5-5}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-gpt-4.1-mini}
+  CHAT_MAX_TOKENS: ${CHAT_MAX_TOKENS:-800}
+  EMBEDDING_PROVIDER: ollama
+  OLLAMA_BASE_URL: http://ollama:11434
+  OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
+  OLLAMA_EMBEDDING_KEEP_ALIVE: "-1m"   # forever; Ollama needs a unit
+  EMBEDDING_QUERY_PREFIX: "search_query: "
+  # Cost safety (docs/deployment.md, "Costs"): quotas per user and a platform-wide daily cap in USD.
+  DAILY_SPEND_LIMIT_USD: ${DAILY_SPEND_LIMIT_USD:-0.05}
+  QUOTA_MAX_WORKSPACES_PER_USER: ${QUOTA_MAX_WORKSPACES_PER_USER:-1}
+  QUOTA_DAILY_QUESTIONS_PER_USER: ${QUOTA_DAILY_QUESTIONS_PER_USER:-20}
+  QUOTA_DAILY_UPLOADS_PER_USER: ${QUOTA_DAILY_UPLOADS_PER_USER:-5}
+  QUOTA_MAX_DOCUMENTS_PER_WORKSPACE: ${QUOTA_MAX_DOCUMENTS_PER_WORKSPACE:-25}
+  # Health details would reveal internals to the internet.
+  HEALTH_SHOW_DETAILS: never
+  LOG_FORMAT: json
+  DEPLOYMENT_ENVIRONMENT: production
+  # Telemetry export only with the "observability" profile (set both to true then).
+  TRACING_EXPORT_ENABLED: ${TELEMETRY_EXPORT_ENABLED:-false}
+  LOGS_EXPORT_ENABLED: ${TELEMETRY_EXPORT_ENABLED:-false}
+  TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-0.2}
+  OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+  OTLP_LOGS_ENDPOINT: http://loki:3100/otlp/v1/logs
+  # Small heaps for a small server: Serial GC has the least overhead for a single-core-ish workload.
+  JAVA_TOOL_OPTIONS: "-XX:+UseSerialGC -Xss512k"
+
+services:
+
+  # --- Edge: the only service reachable from the internet ---------------------------------------
+  caddy:
+    image: caddy:2.11.4-alpine
+    restart: unless-stopped
+    depends_on:
+      - frontend
+      - api-service
+      - keycloak
+    environment:
+      DOCQUERY_DOMAIN: ${DOCQUERY_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL (Let's Encrypt account and expiry notices)}
+    # HTTP_PORT/HTTPS_PORT only for a local trial where 80/443 are taken; a server keeps 80/443
+    # (Let's Encrypt needs them) and leaves DOCQUERY_PUBLIC_URL unset.
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"   # HTTP/3
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data         # certificates: keep this volume, or Let's Encrypt rate limits bite
+      - caddy-config:/config
+    mem_limit: 128m
+    logging: *logging
+
+  frontend:
+    image: ${DOCQUERY_IMAGE_PREFIX:-docquery}/frontend:${DOCQUERY_VERSION:-local}
+    build: ../../frontend
+    restart: unless-stopped
+    environment:
+      OIDC_AUTHORITY: ${DOCQUERY_PUBLIC_URL:-https://${DOCQUERY_DOMAIN}}/keycloak/realms/docquery
+      OIDC_CLIENT_ID: docquery-frontend
+      DEMO_ACCOUNTS_HINT: ${DEMO_ACCOUNTS_HINT:-member or viewer, password demo123}
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 64m
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+    logging: *logging
+
+  # --- Application ------------------------------------------------------------------------------
+  api-service:
+    image: ${DOCQUERY_IMAGE_PREFIX:-docquery}/api-service:${DOCQUERY_VERSION:-local}
+    build: ../../api-service
+    restart: unless-stopped
+    # More than one replica works: live updates fan out over PostgreSQL LISTEN/NOTIFY (ADR 0016), and
+    # Caddy balances across all of them (dynamic DNS upstreams).
+    deploy:
+      replicas: ${API_REPLICAS:-1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      object-storage-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *api-environment
+    mem_limit: 768m
+    healthcheck:
+      <<: *healthcheck-defaults
+      start_period: 90s
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/actuator/health/readiness || exit 1"]
+    logging: *logging
+
+  ingestion-worker:
+    image: ${DOCQUERY_IMAGE_PREFIX:-docquery}/ingestion-worker:${DOCQUERY_VERSION:-local}
+    build: ../../ingestion-worker
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+      api-service:
+        condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-docquery}
+      DB_USERNAME: ${POSTGRES_USER:-docquery}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      S3_ENDPOINT: http://object-storage:8333
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-docquery}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-docquery-documents}
+      EMBEDDING_PROVIDER: ollama
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
+      OLLAMA_EMBEDDING_KEEP_ALIVE: "-1m"   # forever; Ollama needs a unit
+      EMBEDDING_DOCUMENT_PREFIX: "search_document: "
+      # CPU embeddings: one document at a time keeps memory flat; a few seconds per document is fine.
+      INGESTION_CONCURRENCY: ${INGESTION_CONCURRENCY:-1}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-16}
+      EMBEDDING_READ_TIMEOUT: 300s
+      HEALTH_SHOW_DETAILS: never
+      LOG_FORMAT: json
+      DEPLOYMENT_ENVIRONMENT: production
+      TRACING_EXPORT_ENABLED: ${TELEMETRY_EXPORT_ENABLED:-false}
+      LOGS_EXPORT_ENABLED: ${TELEMETRY_EXPORT_ENABLED:-false}
+      TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-0.2}
+      OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+      OTLP_LOGS_ENDPOINT: http://loki:3100/otlp/v1/logs
+      JAVA_TOOL_OPTIONS: "-XX:+UseSerialGC -Xss512k"
+    mem_limit: 768m
+    healthcheck:
+      <<: *healthcheck-defaults
+      start_period: 90s
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8081/actuator/health/readiness || exit 1"]
+    logging: *logging
+
+  # --- Infrastructure (private network only) ----------------------------------------------------
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg16-trixie
+    restart: unless-stopped
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=60", "-c", "work_mem=8MB"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-docquery}
+      POSTGRES_USER: ${POSTGRES_USER:-docquery}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set KEYCLOAK_DB_PASSWORD}
+    # Loopback only, for backups and psql over an SSH tunnel. If the server already runs a PostgreSQL
+    # on 5432, set POSTGRES_PORT (e.g. 55432) - see docs/deployment.md, "Port conflicts".
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../../infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    shm_size: 256m
+    mem_limit: 1g
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+    logging: *logging
+
+  kafka:
+    image: apache/kafka:4.3.2
+    restart: unless-stopped
+    environment:
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:-ZG9jcXVlcnktcHJvZC0x}
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: INTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx384m"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    mem_limit: 768m
+    healthcheck:
+      <<: *healthcheck-defaults
+      timeout: 20s
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:29092 > /dev/null 2>&1"]
+    logging: *logging
+
+  object-storage:
+    image: chrislusf/seaweedfs:4.53
+    restart: unless-stopped
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-docquery}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+    entrypoint: ["/bin/sh", "/etc/seaweedfs/entrypoint.sh"]
+    volumes:
+      - object-storage-data:/data
+      - ../../infra/object-storage/entrypoint.sh:/etc/seaweedfs/entrypoint.sh:ro
+    mem_limit: 512m
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz || exit 1"]
+    logging: *logging
+
+  object-storage-init:
+    image: amazon/aws-cli:2.39.6
+    restart: "no"
+    depends_on:
+      object-storage:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-docquery}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-docquery-documents}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        aws --endpoint-url http://object-storage:8333 s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null
+        || aws --endpoint-url http://object-storage:8333 s3api create-bucket --bucket "$$S3_BUCKET";
+        echo "bucket $$S3_BUCKET ready"
+    logging: *logging
+
+  # Keycloak in production mode behind Caddy, under https://DOCQUERY_DOMAIN/keycloak. Only the login
+  # pages are routed publicly; the admin console is served on the loopback port (SSH tunnel).
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: unless-stopped
+    command: ["start", "--import-realm"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_PORT: 8080
+      KC_HTTP_RELATIVE_PATH: /keycloak
+      KC_PROXY_HEADERS: xforwarded
+      KC_HOSTNAME: ${DOCQUERY_PUBLIC_URL:-https://${DOCQUERY_DOMAIN}}/keycloak
+      KC_HOSTNAME_ADMIN: http://localhost:${KEYCLOAK_ADMIN_PORT:-8180}/keycloak
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set KEYCLOAK_ADMIN_PASSWORD}
+      JAVA_OPTS_KC_HEAP: "-XX:MaxRAMPercentage=65 -XX:InitialRAMPercentage=25"
+      # Substituted into the realm on first import (infra/keycloak/realm-production).
+      DOCQUERY_PUBLIC_URL: ${DOCQUERY_PUBLIC_URL:-https://${DOCQUERY_DOMAIN}}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-demo123}
+      DEMO_OWNER_PASSWORD: ${DEMO_OWNER_PASSWORD:?set DEMO_OWNER_PASSWORD}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@docquery.local}
+    ports:
+      - "127.0.0.1:${KEYCLOAK_ADMIN_PORT:-8180}:8080"
+    volumes:
+      - ../../infra/keycloak/realm-production:/opt/keycloak/data/import:ro
+    mem_limit: 768m
+    healthcheck:
+      <<: *healthcheck-defaults
+      start_period: 120s
+      test:
+        - "CMD-SHELL"
+        - >
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /keycloak/health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -m1 '"status"' <&3 | grep -q '"UP"'
+    logging: *logging
+
+  # Embeddings on CPU (no GPU needed): nomic-embed-text, ~0.3 GB, kept loaded.
+  ollama:
+    image: ollama/ollama:0.40.15
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - ollama-data:/root/.ollama
+    mem_limit: 1g
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "ollama", "list"]
+    logging: *logging
+
+  ollama-pull:
+    image: ollama/ollama:0.40.15
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - 'ollama pull "$$OLLAMA_EMBEDDING_MODEL" && echo "embedding model ready"'
+    logging: *logging
+
+  # --- Tools (profile "tools"): one-off commands ------------------------------------------------
+  # Resets the public demo: docker compose -f deploy/production/compose.yaml --profile tools run --rm demo-reset
+  demo-reset:
+    image: ${DOCQUERY_IMAGE_PREFIX:-docquery}/api-service:${DOCQUERY_VERSION:-local}
+    profiles: ["tools"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      <<: *api-environment
+      DEMO_RESET_RUN: "true"
+      DEMO_SAMPLE_DIR: /sample-data
+      # The command only uses the database, storage and Kafka; no model is called.
+      CHAT_PROVIDER: stub
+      LOG_FORMAT: text
+    volumes:
+      - ../../sample-data:/sample-data:ro
+    logging: *logging
+
+  # --- Observability (profile "observability", ~1 GB more) ---------------------------------------
+  # Grafana on 127.0.0.1:3000 only (SSH tunnel), never with the local admin/admin_local credentials.
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    profiles: ["observability"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+      - --web.enable-remote-write-receiver
+      - --enable-feature=exemplar-storage
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    mem_limit: 512m
+    logging: *logging
+
+  tempo:
+    image: grafana/tempo:2.10.10
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ../../infra/observability/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    mem_limit: 512m
+    logging: *logging
+
+  loki:
+    image: grafana/loki:3.7.9
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ../../infra/observability/loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    mem_limit: 512m
+    logging: *logging
+
+  grafana:
+    image: grafana/grafana:13.2.5
+    profiles: ["observability"]
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+      - tempo
+      - loki
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD (never admin_local)}
+      GF_SERVER_ROOT_URL: http://localhost:3000
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/docquery-overview.json
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ../../infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../../infra/observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    mem_limit: 512m
+    logging: *logging
+
+volumes:
+  caddy-data:
+  caddy-config:
+  postgres-data:
+  kafka-data:
+  object-storage-data:
+  ollama-data:
+  prometheus-data:
+  tempo-data:
+  loki-data:
+  grafana-data:

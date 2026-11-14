@@ -21,7 +21,8 @@ const STATUS_ORDER = ['UPLOADED', 'EXTRACTING', 'CHUNKING', 'EMBEDDING', 'READY'
 
 /**
  * Platform admin page: pipeline health, usage and cost of all workspaces, failed documents,
- * dead-lettered ingestion events (retry / dismiss) and per-user workspace limits.
+ * dead-lettered ingestion events (retry / dismiss), today's AI spend against the daily spending
+ * cap, and per-user workspace and daily question limits.
  */
 @Component({
   selector: 'app-admin-page',
@@ -82,6 +83,38 @@ const STATUS_ORDER = ['UPLOADED', 'EXTRACTING', 'CHUNKING', 'EMBEDDING', 'READY'
               </dd>
             </div>
           </dl>
+          <div
+            class="mt-4 flex flex-col gap-1 rounded-lg p-3 sm:flex-row sm:items-center sm:justify-between"
+            [class]="o.spend.reached ? 'bg-red-50' : 'bg-slate-50'"
+            data-testid="admin-spend"
+          >
+            <p class="text-sm text-slate-700">
+              <span class="font-medium text-slate-900">AI spend today (estimated):</span>
+              {{ cost(o.spend.spentToday) }}
+              @if (o.spend.limit !== null) {
+                of {{ cost(o.spend.limit) }} daily cap
+              } @else {
+                · no daily cap
+              }
+            </p>
+            @if (o.spend.reached) {
+              <p class="text-sm font-medium text-red-800" role="status">
+                Cap reached: questions are paused for everyone until
+                {{ o.spend.resetsAt | date: 'shortTime' : 'UTC' }} UTC.
+              </p>
+            } @else if (o.spend.limit !== null) {
+              <div
+                class="h-2 w-full overflow-hidden rounded-full bg-slate-200 sm:w-48"
+                role="progressbar"
+                aria-label="Share of today's spending cap used"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                [attr.aria-valuenow]="spendPercent(o)"
+              >
+                <div class="h-full bg-indigo-600" [style.width.%]="spendPercent(o)"></div>
+              </div>
+            }
+          </div>
         </div>
       }
 
@@ -280,10 +313,12 @@ const STATUS_ORDER = ['UPLOADED', 'EXTRACTING', 'CHUNKING', 'EMBEDDING', 'READY'
 
       <!-- Users & workspace limits -->
       <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
-        <h3 class="font-semibold text-slate-900">Users &amp; workspace limits</h3>
+        <h3 class="font-semibold text-slate-900">Users &amp; limits</h3>
         <p class="mt-1 text-sm text-slate-500">
-          Users may create {{ overview()?.defaultWorkspaceLimit || 'unlimited' }} workspaces by
-          default. Override it per user (0 = no limit).
+          By default users may create {{ overview()?.defaultWorkspaceLimit || 'unlimited' }}
+          workspaces and ask {{ overview()?.defaultQuestionLimit || 'unlimited' }} questions per
+          day (UTC). Override either per user (0 = no limit). The daily spending cap still applies
+          to everyone.
         </p>
         <form class="mt-3 flex gap-2" (submit)="searchUsers($event)">
           <label for="user-query" class="sr-only">Search users</label>
@@ -304,13 +339,14 @@ const STATUS_ORDER = ['UPLOADED', 'EXTRACTING', 'CHUNKING', 'EMBEDDING', 'READY'
           </div>
         }
         <div class="mt-3 overflow-x-auto">
-          <table class="w-full min-w-[36rem] text-left text-sm" data-testid="admin-users">
+          <table class="w-full min-w-[46rem] text-left text-sm" data-testid="admin-users">
             <thead class="text-xs text-slate-500">
               <tr>
                 <th class="py-1">User</th>
                 <th>Workspaces</th>
                 <th>Today (questions / uploads)</th>
                 <th>Workspace limit</th>
+                <th>Daily questions</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
@@ -356,11 +392,51 @@ const STATUS_ORDER = ['UPLOADED', 'EXTRACTING', 'CHUNKING', 'EMBEDDING', 'READY'
                       }
                     </div>
                   </td>
+                  <td>
+                    <div class="flex items-center gap-1">
+                      <label class="sr-only" [for]="'qlimit-' + u.id"
+                        >Daily question limit for {{ u.username }}</label
+                      >
+                      <input
+                        type="number"
+                        min="0"
+                        class="w-16 rounded-md border border-slate-300 px-1.5 py-1 text-sm"
+                        [id]="'qlimit-' + u.id"
+                        [value]="u.questionLimitOverride ?? ''"
+                        [placeholder]="'' + (overview()?.defaultQuestionLimit || '∞')"
+                        [attr.aria-describedby]="'qlimit-effective-' + u.id"
+                        #qlimit
+                      />
+                      <button
+                        type="button"
+                        class="rounded-md border border-slate-300 px-2 py-1 text-xs"
+                        data-testid="question-limit-save"
+                        [disabled]="busy()"
+                        (click)="setQuestionLimit(u, qlimit.value)"
+                      >
+                        Save
+                      </button>
+                      @if (u.questionLimitOverride !== null) {
+                        <button
+                          type="button"
+                          class="rounded-md px-2 py-1 text-xs text-slate-600 hover:underline"
+                          data-testid="question-limit-default"
+                          [disabled]="busy()"
+                          (click)="setQuestionLimit(u, '')"
+                        >
+                          Use default
+                        </button>
+                      }
+                    </div>
+                    <span class="mt-0.5 block text-xs text-slate-500" [id]="'qlimit-effective-' + u.id">
+                      {{ u.questionLimit === null ? 'no limit' : u.questionLimit + ' per day' }}
+                    </span>
+                  </td>
                 </tr>
               } @empty {
                 @if (!errors().users) {
                   <tr>
-                    <td colspan="4" class="py-2 text-slate-500">No users found.</td>
+                    <td colspan="5" class="py-2 text-slate-500">No users found.</td>
                   </tr>
                 }
               }
@@ -486,6 +562,58 @@ export class AdminPage {
           ? `${u.username} has no workspace limit.`
           : `${u.username} may create ${value} workspaces.`;
     return this.act(() => firstValueFrom(this.api.setWorkspaceLimit(u.id, value)), text);
+  }
+
+  /** "$0.012": the cap is a few cents, so whole cents would hide most of the spend. */
+  protected cost(usd: number): string {
+    return usd < 1 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(2)}`;
+  }
+
+  protected spendPercent(o: AdminOverview): number {
+    if (!o.spend.limit) {
+      return 0;
+    }
+    return Math.min(100, Math.round((o.spend.spentToday / o.spend.limit) * 100));
+  }
+
+  protected async setQuestionLimit(u: AdminUser, raw: string): Promise<void> {
+    const value = raw.trim() === '' ? null : Number(raw);
+    if (value !== null && (!Number.isInteger(value) || value < 0)) {
+      this.notice.set({
+        text: 'The limit must be a whole number, 0 or more (0 = no limit).',
+        error: true,
+      });
+      return;
+    }
+    const effective = value ?? this.overview()?.defaultQuestionLimit ?? 0;
+    const save = () => firstValueFrom(this.api.setQuestionLimit(u.id, value));
+    // Takes effect at once: at or below what they asked today, the user cannot ask again until midnight UTC.
+    if (effective > 0 && effective <= u.questionsToday) {
+      const confirmed = await this.confirm.open({
+        title: `Stop ${u.displayName}'s questions for today?`,
+        message:
+          `${u.displayName} has already asked ${u.questionsToday} questions today. With a limit of ` +
+          `${effective} they cannot ask any more until midnight UTC. Their conversations are kept.`,
+        confirmLabel: 'Set limit',
+        busyLabel: 'Saving…',
+        action: save,
+      });
+      if (confirmed) {
+        this.notice.set({
+          text: `${u.username} may ask ${effective} questions per day.`,
+          error: false,
+        });
+        await this.refresh();
+      }
+      return;
+    }
+    const text =
+      value === null
+        ? `${u.username} now has the default question limit.`
+        : value === 0
+          ? `${u.username} has no daily question limit.`
+          : `${u.username} may ask ${value} questions per day.`;
+    return this.act(save, text);
   }
 
   private async act(action: () => Promise<unknown>, success: string): Promise<void> {

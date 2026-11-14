@@ -1,0 +1,81 @@
+{{- if .Values.ollama.enabled }}
+{{- $name := printf "%s-ollama" (include "docquery.name" .) -}}
+# Embeddings on CPU. The init container pulls the embedding model into the volume once (needs
+# internet access on first start); afterwards the pod starts from the volume.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+    {{- include "docquery.selector" (list . "ollama") | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "docquery.selector" (list . "ollama") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "docquery.selector" (list . "ollama") | nindent 8 }}
+    spec:
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: pull-model
+          image: {{ .Values.ollama.image }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              ollama serve & server=$!
+              until ollama list >/dev/null 2>&1; do sleep 1; done
+              ollama pull {{ .Values.ollama.embeddingModel | quote }}
+              kill $server
+          volumeMounts:
+            - { name: data, mountPath: /root/.ollama }
+      containers:
+        - name: ollama
+          image: {{ .Values.ollama.image }}
+          ports:
+            - { name: http, containerPort: 11434 }
+          env:
+            - { name: OLLAMA_KEEP_ALIVE, value: "-1" }
+            - { name: OLLAMA_NUM_PARALLEL, value: "1" }
+            - { name: OLLAMA_MAX_LOADED_MODELS, value: "1" }
+          readinessProbe:
+            httpGet: { path: /api/version, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /api/version, port: http }
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.ollama.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - { name: data, mountPath: /root/.ollama }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.ollama.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.ollama.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "docquery.selector" (list . "ollama") | nindent 4 }}
+  ports:
+    - { name: http, port: 11434, targetPort: http }
+{{- end }}

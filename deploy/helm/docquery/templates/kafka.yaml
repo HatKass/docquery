@@ -1,0 +1,108 @@
+{{- if .Values.kafka.enabled }}
+{{- $name := printf "%s-kafka" (include "docquery.name" .) -}}
+# Single-node Kafka in KRaft mode (combined broker + controller). The headless Service gives the pod
+# a stable DNS name for the controller quorum; clients use the regular Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-headless
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  # The broker reaches its own controller through this name before it is Ready; without this the
+  # DNS record only appears once the pod is Ready, which it never becomes (startup deadlock).
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "docquery.selector" (list . "kafka") | nindent 4 }}
+  ports:
+    - { name: controller, port: 9093 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "docquery.selector" (list . "kafka") | nindent 4 }}
+  ports:
+    - { name: kafka, port: 29092, targetPort: kafka }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+    {{- include "docquery.selector" (list . "kafka") | nindent 4 }}
+spec:
+  serviceName: {{ $name }}-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "docquery.selector" (list . "kafka") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "docquery.selector" (list . "kafka") | nindent 8 }}
+    spec:
+      securityContext:
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: kafka
+          image: {{ .Values.kafka.image }}
+          ports:
+            - { name: kafka, containerPort: 29092 }
+            - { name: controller, containerPort: 9093 }
+          env:
+            - { name: CLUSTER_ID, value: {{ .Values.kafka.clusterId | quote }} }
+            - { name: KAFKA_NODE_ID, value: "1" }
+            - { name: KAFKA_PROCESS_ROLES, value: "broker,controller" }
+            - { name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@{{ $name }}-0.{{ $name }}-headless:9093" }
+            - { name: KAFKA_LISTENERS, value: "INTERNAL://:29092,CONTROLLER://:9093" }
+            - { name: KAFKA_ADVERTISED_LISTENERS, value: "INTERNAL://{{ $name }}:29092" }
+            - { name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT" }
+            - { name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER }
+            - { name: KAFKA_INTER_BROKER_LISTENER_NAME, value: INTERNAL }
+            - { name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false" }
+            - { name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1" }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1" }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1" }
+            - { name: KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR, value: "1" }
+            - { name: KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR, value: "1" }
+            - { name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: "0" }
+            - { name: KAFKA_LOG_DIRS, value: /var/lib/kafka/data/logs }
+            - { name: KAFKA_HEAP_OPTS, value: {{ .Values.kafka.heapOpts | quote }} }
+          readinessProbe:
+            tcpSocket: { port: kafka }
+            periodSeconds: 10
+          # A startup probe instead of a fixed delay: KRaft formatting and recovery can take minutes
+          # on a busy node, and a liveness kill during startup only restarts the wait.
+          startupProbe:
+            tcpSocket: { port: kafka }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            tcpSocket: { port: kafka }
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.kafka.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/kafka/data }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.kafka.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.kafka.storage }}
+{{- end }}

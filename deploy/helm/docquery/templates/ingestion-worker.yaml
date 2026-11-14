@@ -1,0 +1,95 @@
+{{- $name := printf "%s-ingestion-worker" (include "docquery.name" .) -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+    {{- include "docquery.selector" (list . "ingestion-worker") | nindent 4 }}
+spec:
+  replicas: {{ .Values.ingestionWorker.replicas }}
+  selector:
+    matchLabels:
+      {{- include "docquery.selector" (list . "ingestion-worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "docquery.selector" (list . "ingestion-worker") | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        # api-service owns the schema (Flyway): start once it answers.
+        {{- include "docquery.waitFor" (list . "api-service" (printf "%s-api-service" (include "docquery.name" .)) "8080") | nindent 8 }}
+        {{- if .Values.ollama.enabled }}
+        {{- include "docquery.waitFor" (list . "ollama" (printf "%s-ollama" (include "docquery.name" .)) "11434") | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: ingestion-worker
+          image: {{ include "docquery.image" (list . "ingestion-worker") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8081 }
+          env:
+            {{- include "docquery.commonEnv" . | nindent 12 }}
+            - { name: KAFKA_BOOTSTRAP_SERVERS, value: {{ include "docquery.kafkaBootstrap" . | quote }} }
+            - { name: S3_ENDPOINT, value: {{ include "docquery.s3Endpoint" . | quote }} }
+            - { name: S3_ACCESS_KEY, value: {{ .Values.objectStorage.accessKey | quote }} }
+            - { name: S3_REGION, value: {{ .Values.objectStorage.region | quote }} }
+            - { name: S3_BUCKET, value: {{ .Values.objectStorage.bucket | quote }} }
+            - { name: S3_PATH_STYLE_ACCESS, value: {{ .Values.objectStorage.external.pathStyleAccess | quote }} }
+            - { name: EMBEDDING_PROVIDER, value: ollama }
+            - { name: OLLAMA_BASE_URL, value: {{ include "docquery.ollamaUrl" . | quote }} }
+            - { name: OLLAMA_EMBEDDING_MODEL, value: {{ .Values.ollama.embeddingModel | quote }} }
+            - { name: OLLAMA_EMBEDDING_KEEP_ALIVE, value: "-1m" }
+            - { name: EMBEDDING_READ_TIMEOUT, value: 300s }
+            - { name: INGESTION_CONCURRENCY, value: {{ .Values.ingestionWorker.concurrency | quote }} }
+            - { name: HEALTH_SHOW_DETAILS, value: never }
+            - { name: LOG_FORMAT, value: json }
+            - { name: DEPLOYMENT_ENVIRONMENT, value: {{ .Release.Namespace | quote }} }
+            - { name: TRACING_EXPORT_ENABLED, value: {{ .Values.telemetry.exportEnabled | quote }} }
+            - { name: LOGS_EXPORT_ENABLED, value: {{ .Values.telemetry.exportEnabled | quote }} }
+            - { name: TRACING_SAMPLING_PROBABILITY, value: {{ .Values.telemetry.samplingProbability | quote }} }
+            {{- with .Values.telemetry.tracesEndpoint }}
+            - { name: OTLP_TRACES_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+            {{- with .Values.telemetry.logsEndpoint }}
+            - { name: OTLP_LOGS_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+            - { name: JAVA_TOOL_OPTIONS, value: {{ .Values.ingestionWorker.javaToolOptions | quote }} }
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.ingestionWorker.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        # Tika's temporary files while extracting text.
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+# Metrics only (scraped inside the cluster); never routed by the ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "docquery.selector" (list . "ingestion-worker") | nindent 4 }}
+  ports:
+    - { name: http, port: 8081, targetPort: http }

@@ -6,6 +6,19 @@ export interface AdminOverview {
   users: number;
   workspaces: number;
   defaultWorkspaceLimit: number;
+  /** Daily questions per user without an override; 0: no limit */
+  defaultQuestionLimit: number;
+  spend: SpendStatus;
+}
+
+/** Today's estimated AI spend against the platform-wide daily spending cap (USD). */
+export interface SpendStatus {
+  spentToday: number;
+  /** null: no cap */
+  limit: number | null;
+  /** Questions are paused for everyone until resetsAt. */
+  reached: boolean;
+  resetsAt: string;
 }
 
 export interface FailedDocument {
@@ -57,4 +70,8 @@ export interface AdminUser {
   workspaceLimit: number | null;
   questionsToday: number;
   uploadsToday: number;
+  /** null: the default applies; 0: no limit */
+  questionLimitOverride: number | null;
+  /** The daily question limit in effect; null: no limit */
+  questionLimit: number | null;
 }

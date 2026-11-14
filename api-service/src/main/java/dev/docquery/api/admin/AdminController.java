@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import dev.docquery.api.admin.AdminDtos.AdminUser;
 import dev.docquery.api.admin.AdminDtos.FailedDocument;
 import dev.docquery.api.admin.AdminDtos.Overview;
+import dev.docquery.api.admin.AdminDtos.QuestionLimitRequest;
 import dev.docquery.api.admin.AdminDtos.WorkspaceLimitRequest;
 import dev.docquery.api.common.error.ApiException;
 import dev.docquery.api.deadletter.DeadLetterDtos.DeadLetterResponse;
@@ -26,6 +27,7 @@ import dev.docquery.api.deadletter.DeadLetterService;
 import dev.docquery.api.document.DocumentDtos.DocumentResponse;
 import dev.docquery.api.document.DocumentService;
 import dev.docquery.api.usage.QuotaService;
+import dev.docquery.api.usage.SpendingCap;
 import dev.docquery.api.usage.UsageDtos.UsageReport;
 import dev.docquery.api.usage.UsageReportService;
 import dev.docquery.api.user.CurrentUser;
@@ -48,8 +50,11 @@ class AdminController {
 
 	private final QuotaService quotas;
 
+	private final SpendingCap spendingCap;
+
 	AdminController(AdminRepository admin, UsageReportService usage, DeadLetterService deadLetters,
-			DocumentService documents, QuotaService quotas) {
+			DocumentService documents, QuotaService quotas, SpendingCap spendingCap) {
+		this.spendingCap = spendingCap;
 		this.admin = admin;
 		this.usage = usage;
 		this.deadLetters = deadLetters;
@@ -60,7 +65,8 @@ class AdminController {
 	@GetMapping("/overview")
 	Overview overview() {
 		return new Overview(this.admin.documentsByStatus(), this.deadLetters.countPending(),
-				this.admin.count("app_user"), this.admin.count("workspace"), this.quotas.defaultWorkspaceLimit());
+				this.admin.count("app_user"), this.admin.count("workspace"), this.quotas.defaultWorkspaceLimit(),
+				this.quotas.defaultQuestionLimit(), this.spendingCap.status());
 	}
 
 	/** Tokens and estimated cost of the whole platform, deleted workspaces included. */
@@ -107,8 +113,7 @@ class AdminController {
 	@GetMapping("/users")
 	List<AdminUser> users(@RequestParam(name = "q", required = false) String query,
 			@RequestParam(defaultValue = "50") int limit) {
-		return this.admin.users(query, this.quotas.today(), this.quotas.defaultWorkspaceLimit(),
-				Math.clamp(limit, 1, 200));
+		return this.admin.users(query, this.quotas.today(), defaults(), Math.clamp(limit, 1, 200));
 	}
 
 	/** Overrides how many workspaces one user may create ({@code null} restores the default). */
@@ -117,7 +122,23 @@ class AdminController {
 		if (!this.quotas.setWorkspaceLimitOverride(userId, request.limit())) {
 			throw ApiException.notFound("user-not-found", "User " + userId + " was not found.");
 		}
-		return this.admin.user(userId, this.quotas.today(), this.quotas.defaultWorkspaceLimit()).orElseThrow();
+		return this.admin.user(userId, this.quotas.today(), defaults()).orElseThrow();
+	}
+
+	/**
+	 * Overrides one user's daily question limit ({@code null} restores the default, 0 means no limit).
+	 * Applies at once, to today's count too; the platform-wide spending cap still applies.
+	 */
+	@PutMapping("/users/{userId}/question-limit")
+	AdminUser setQuestionLimit(@PathVariable UUID userId, @Valid @RequestBody QuestionLimitRequest request) {
+		if (!this.quotas.setQuestionLimitOverride(userId, request.limit())) {
+			throw ApiException.notFound("user-not-found", "User " + userId + " was not found.");
+		}
+		return this.admin.user(userId, this.quotas.today(), defaults()).orElseThrow();
+	}
+
+	private AdminRepository.Defaults defaults() {
+		return new AdminRepository.Defaults(this.quotas.defaultWorkspaceLimit(), this.quotas.defaultQuestionLimit());
 	}
 
 }

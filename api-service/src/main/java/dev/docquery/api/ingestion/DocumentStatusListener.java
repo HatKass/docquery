@@ -36,10 +36,10 @@ class DocumentStatusListener {
 
 	/**
 	 * Group = spring.kafka.consumer.group-id ({@code idIsGroup = false}). Not started by the one-off
-	 * re-index command (docquery.reindex.run), which must not steal partitions.
+	 * re-index and demo-reset commands, which must not steal partitions.
 	 */
 	@KafkaListener(id = "document-status", idIsGroup = false, topics = "${docquery.ingestion.topics.status}",
-			autoStartup = "#{!${docquery.reindex.run:false}}")
+			autoStartup = "#{!${docquery.reindex.run:false} && !${docquery.demo.reset.run:false}}")
 	void onStatus(ConsumerRecord<String, String> record) {
 		DocumentStatusChanged event = parse(record);
 		if (event == null) {

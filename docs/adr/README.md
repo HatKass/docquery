@@ -20,5 +20,7 @@ context → decision → consequences. ADRs are immutable once accepted; a chang
 | 0013 | [Usage ledger, quotas and a platform-admin role](0013-usage-ledger-quotas-and-platform-admin.md) | Accepted |
 | 0014 | [Observability: OpenTelemetry traces across the outbox and Kafka, Prometheus metrics, logs in Loki, Grafana](0014-observability-otlp-prometheus-grafana.md) | Accepted |
 | 0015 | [Testing and RAG evaluation: deterministic CI evaluation, live model comparison, real-stack e2e](0015-testing-and-rag-evaluation.md) | Accepted |
+| 0016 | [Live updates across api-service replicas: PostgreSQL LISTEN/NOTIFY](0016-live-update-fan-out-with-postgres-listen-notify.md) | Accepted |
+| 0017 | [Deployment: one VPS with Docker Compose and Caddy; a Helm chart for Kubernetes](0017-deployment-vps-compose-caddy-and-helm.md) | Accepted |
 
 Use [`template.md`](template.md) for new records.

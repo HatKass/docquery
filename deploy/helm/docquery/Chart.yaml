@@ -1,0 +1,14 @@
+apiVersion: v2
+name: docquery
+description: >-
+  DocQuery - RAG platform (Spring AI, Kafka, pgvector, Angular): api-service, ingestion-worker and the
+  web app, with optional in-cluster Postgres+pgvector, Kafka (KRaft), S3 storage, Keycloak and Ollama
+  for embeddings. Tested on a local kind cluster (deploy/kind).
+type: application
+version: 0.9.0
+appVersion: "0.9.0"
+kubeVersion: ">=1.29.0-0"
+keywords: [rag, spring-ai, kafka, pgvector, keycloak]
+home: https://github.com/HatKass/docquery
+sources:
+  - https://github.com/HatKass/docquery

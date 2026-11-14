@@ -1,0 +1,186 @@
+# DocQuery Helm chart. Defaults are production-shaped (cloud chat model, cost caps, no public
+# metrics); deploy/kind/values-kind.yaml overrides what a local kind cluster needs.
+#
+# The bundled infrastructure (postgres, kafka, objectStorage, keycloak, ollama) is single-replica and
+# meant for small installations and kind. On a real cluster, point the "external" settings at managed
+# services instead and disable the bundled ones.
+
+# Public URL of the installation, without a trailing slash: OIDC issuer, redirect URIs, CORS.
+publicUrl: https://docquery.example.com
+
+image:
+  # <registry>/<service>:<tag>; built multi-arch with docker buildx bake (docker-bake.hcl).
+  registry: docquery
+  tag: local
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# --- Secrets ----------------------------------------------------------------------------------
+# Empty values are generated once (random) and kept across upgrades. Or name an existing Secret with
+# the same keys (see templates/secrets.yaml) and nothing is generated.
+secrets:
+  existingSecret: ""
+  postgresPassword: ""
+  keycloakDbPassword: ""
+  keycloakAdminPassword: ""
+  s3SecretKey: ""
+  # Shared, published password of the demo accounts member and viewer.
+  demoPassword: demo123
+  demoOwnerPassword: ""
+  adminPassword: ""
+  # Chat provider keys; empty is fine for CHAT_PROVIDER=stub or ollama.
+  anthropicApiKey: ""
+  openaiApiKey: ""
+
+# --- Application ------------------------------------------------------------------------------
+chat:
+  # anthropic | openai | ollama | stub
+  provider: anthropic
+  anthropicModel: claude-haiku-5-5
+  openaiModel: gpt-4.1-mini
+  maxTokens: 800
+
+usage:
+  dailySpendLimitUsd: "0.05"
+  quotas:
+    maxWorkspacesPerUser: 1
+    dailyQuestionsPerUser: 20
+    dailyUploadsPerUser: 5
+    maxDocumentsPerWorkspace: 25
+  # "model=input/output;..." USD per 1M tokens; empty keeps the application's defaults.
+  prices: ""
+
+demo:
+  # Seeds the demo users' memberships and "Demo workspace" (public demo).
+  seedEnabled: true
+  accountsHint: "member or viewer, password demo123"
+
+documents:
+  maxFileSize: 10MB
+  maxRequestSize: 11MB
+
+telemetry:
+  # OTLP export (traces/logs) to an existing collector; off by default.
+  exportEnabled: false
+  tracesEndpoint: ""
+  logsEndpoint: ""
+  samplingProbability: "0.2"
+
+apiService:
+  # Several replicas work: live updates fan out over PostgreSQL LISTEN/NOTIFY (ADR 0016).
+  replicas: 2
+  javaToolOptions: "-XX:+UseSerialGC -Xss512k"
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 768Mi }
+
+ingestionWorker:
+  replicas: 1
+  concurrency: 1
+  javaToolOptions: "-XX:+UseSerialGC -Xss512k"
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 768Mi }
+
+frontend:
+  replicas: 1
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits: { memory: 64Mi }
+
+# --- Ingress ----------------------------------------------------------------------------------
+# Only these paths are routed: the app, /api, /actuator/health and Keycloak's login pages. Everything
+# else under /actuator (metrics) and /keycloak (admin console) is not reachable from outside (ADR 0014).
+ingress:
+  enabled: true
+  className: ""
+  host: docquery.example.com
+  annotations: {}
+  # e.g. [{ secretName: docquery-tls, hosts: [docquery.example.com] }] with cert-manager.
+  tls: []
+
+# --- Bundled infrastructure -------------------------------------------------------------------
+postgres:
+  enabled: true
+  image: pgvector/pgvector:0.8.7-pg16-trixie
+  database: docquery
+  username: docquery
+  storage: 5Gi
+  storageClass: ""
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+  # Used when enabled=false: a managed PostgreSQL 16 with the pgvector extension available, and a
+  # "keycloak" database for Keycloak.
+  external:
+    host: ""
+    port: 5432
+
+kafka:
+  enabled: true
+  image: apache/kafka:4.3.2
+  clusterId: ZG9jcXVlcnktazhzLTE
+  storage: 2Gi
+  storageClass: ""
+  heapOpts: "-Xms256m -Xmx384m"
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 768Mi }
+  external:
+    bootstrapServers: ""
+
+objectStorage:
+  enabled: true
+  image: chrislusf/seaweedfs:4.53
+  accessKey: docquery
+  bucket: docquery-documents
+  region: us-east-1
+  storage: 5Gi
+  storageClass: ""
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 512Mi }
+  # Used when enabled=false: any S3 API (empty endpoint = AWS S3).
+  external:
+    endpoint: ""
+    pathStyleAccess: true
+
+keycloak:
+  enabled: true
+  image: quay.io/keycloak/keycloak:26.8.2
+  # The production realm export (infra/keycloak/realm-production/docquery-realm.json), passed with
+  # --set-file keycloak.realm=infra/keycloak/realm-production/docquery-realm.json
+  realm: ""
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 768Mi }
+  # Used when enabled=false: issuer and JWKS of an existing Keycloak realm.
+  external:
+    issuerUri: ""
+    jwkSetUri: ""
+
+ollama:
+  enabled: true
+  image: ollama/ollama:0.40.15
+  embeddingModel: nomic-embed-text
+  storage: 2Gi
+  storageClass: ""
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { memory: 1Gi }
+  external:
+    baseUrl: ""
+
+# Pod security for the application containers (they run as uid 10001).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]

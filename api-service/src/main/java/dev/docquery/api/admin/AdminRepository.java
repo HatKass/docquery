@@ -22,7 +22,7 @@ import dev.docquery.api.admin.AdminDtos.FailedDocument;
 class AdminRepository {
 
 	private static final String SELECT_USERS = """
-			SELECT u.id, u.username, u.display_name, u.email, u.last_seen_at, u.workspace_limit_override,
+			SELECT u.id, u.username, u.display_name, u.email, u.last_seen_at, u.workspace_limit_override, u.question_limit_override,
 			       (SELECT count(*) FROM workspace w WHERE w.created_by = u.id) AS created,
 			       coalesce(c.questions, 0) AS questions, coalesce(c.uploads, 0) AS uploads
 			  FROM app_user u
@@ -71,7 +71,11 @@ class AdminRepository {
 	}
 
 	/** Matches username, e-mail or display name (case-insensitive substring); most recently seen first. */
-	List<AdminUser> users(String query, LocalDate today, int defaultLimit, int limit) {
+	/** Default limits for users without an override (0 = no limit). */
+	record Defaults(int workspaces, int questions) {
+	}
+
+	List<AdminUser> users(String query, LocalDate today, Defaults defaults, int limit) {
 		String pattern = (query == null || query.isBlank()) ? null : "%" + escapeLike(query.strip().toLowerCase()) + "%";
 		return this.jdbc.sql(SELECT_USERS + """
 				 WHERE CAST(:pattern AS text) IS NULL
@@ -82,24 +86,27 @@ class AdminRepository {
 			.param("today", today)
 			.param("pattern", pattern, java.sql.Types.VARCHAR)
 			.param("limit", limit)
-			.query((rs, i) -> map(rs, defaultLimit))
+			.query((rs, i) -> map(rs, defaults))
 			.list();
 	}
 
-	Optional<AdminUser> user(UUID userId, LocalDate today, int defaultLimit) {
+	Optional<AdminUser> user(UUID userId, LocalDate today, Defaults defaults) {
 		return this.jdbc.sql(SELECT_USERS + " WHERE u.id = :id")
 			.param("today", today)
 			.param("id", userId)
-			.query((rs, i) -> map(rs, defaultLimit))
+			.query((rs, i) -> map(rs, defaults))
 			.optional();
 	}
 
-	private static AdminUser map(java.sql.ResultSet rs, int defaultLimit) throws java.sql.SQLException {
+	private static AdminUser map(java.sql.ResultSet rs, Defaults defaults) throws java.sql.SQLException {
 		Integer override = rs.getObject("workspace_limit_override", Integer.class);
-		int effective = (override != null) ? override : defaultLimit;
+		int effective = (override != null) ? override : defaults.workspaces();
+		Integer questionOverride = rs.getObject("question_limit_override", Integer.class);
+		int questions = (questionOverride != null) ? questionOverride : defaults.questions();
 		return new AdminUser(rs.getObject("id", UUID.class), rs.getString("username"), rs.getString("display_name"),
 				rs.getString("email"), rs.getObject("last_seen_at", OffsetDateTime.class).toInstant(), rs.getInt("created"),
-				override, (effective == 0) ? null : effective, rs.getInt("questions"), rs.getInt("uploads"));
+				override, (effective == 0) ? null : effective, rs.getInt("questions"), rs.getInt("uploads"),
+				questionOverride, (questions == 0) ? null : questions);
 	}
 
 	private static String escapeLike(String value) {

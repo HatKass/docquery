@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, input } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
+import { AUTH_CONFIG } from './auth/auth.config';
 import { AuthService } from './auth/auth.service';
 import { WorkspaceContext } from './workspaces/workspace-context.service';
 
@@ -44,9 +45,11 @@ export function safeReturnUrl(url: string | null | undefined): string | null {
         >
           Sign in
         </button>
-        <p class="mt-4 text-xs text-slate-500">
-          Demo accounts: owner, member, viewer (password demo123)
-        </p>
+        @if (demoAccounts) {
+          <p class="mt-4 text-xs text-slate-500" data-testid="demo-accounts">
+            Demo accounts: {{ demoAccounts }}
+          </p>
+        }
         <a routerLink="/status" class="mt-2 inline-block text-xs text-indigo-700 hover:underline"
           >System status</a
         >
@@ -61,6 +64,8 @@ export class HomePage implements OnInit {
   readonly returnUrl = input<string | undefined>();
 
   protected readonly auth = inject(AuthService);
+  /** From the runtime configuration: deployments decide which demo accounts to advertise. */
+  protected readonly demoAccounts = inject(AUTH_CONFIG).demoAccounts;
   private readonly context = inject(WorkspaceContext);
   private readonly router = inject(Router);
 

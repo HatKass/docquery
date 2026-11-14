@@ -1,0 +1,101 @@
+{{- if .Values.keycloak.enabled }}
+{{- $name := printf "%s-keycloak" (include "docquery.name" .) -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-realm
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+data:
+  docquery-realm.json: |-
+    {{- required "keycloak.realm is required: --set-file keycloak.realm=infra/keycloak/realm-production/docquery-realm.json" .Values.keycloak.realm | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+    {{- include "docquery.selector" (list . "keycloak") | nindent 4 }}
+spec:
+  replicas: 1
+  # One instance with its database: no rolling overlap of two Keycloaks importing the realm.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels:
+      {{- include "docquery.selector" (list . "keycloak") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "docquery.selector" (list . "keycloak") | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        {{- include "docquery.waitFor" (list . "postgres" (include "docquery.postgresHost" .) (include "docquery.postgresPort" .)) | nindent 8 }}
+      containers:
+        - name: keycloak
+          image: {{ .Values.keycloak.image }}
+          args: ["start", "--import-realm"]
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: management, containerPort: 9000 }
+          env:
+            - { name: KC_DB, value: postgres }
+            - { name: KC_DB_URL, value: "jdbc:postgresql://{{ include "docquery.postgresHost" . }}:{{ include "docquery.postgresPort" . }}/keycloak" }
+            - { name: KC_DB_USERNAME, value: keycloak }
+            - name: KC_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "docquery.secretName" . }}, key: keycloak-db-password } }
+            - { name: KC_HTTP_ENABLED, value: "true" }
+            - { name: KC_HTTP_RELATIVE_PATH, value: /keycloak }
+            - { name: KC_PROXY_HEADERS, value: xforwarded }
+            - { name: KC_HOSTNAME, value: "{{ .Values.publicUrl }}/keycloak" }
+            # The admin console is not routed by the ingress: kubectl port-forward svc/{{ $name }} 8180:8080
+            - { name: KC_HOSTNAME_ADMIN, value: "http://localhost:8180/keycloak" }
+            - { name: KC_HEALTH_ENABLED, value: "true" }
+            - { name: KC_BOOTSTRAP_ADMIN_USERNAME, value: admin }
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "docquery.secretName" . }}, key: keycloak-admin-password } }
+            - { name: JAVA_OPTS_KC_HEAP, value: "-XX:MaxRAMPercentage=65 -XX:InitialRAMPercentage=25" }
+            # Substituted into the realm on first import.
+            - { name: DOCQUERY_PUBLIC_URL, value: {{ .Values.publicUrl | quote }} }
+            - name: DEMO_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "docquery.secretName" . }}, key: demo-password } }
+            - name: DEMO_OWNER_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "docquery.secretName" . }}, key: demo-owner-password } }
+            - name: ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "docquery.secretName" . }}, key: admin-password } }
+          startupProbe:
+            httpGet: { path: /keycloak/health/started, port: management }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /keycloak/health/ready, port: management }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /keycloak/health/live, port: management }
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.keycloak.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }
+      volumes:
+        - name: realm
+          configMap: { name: {{ $name }}-realm }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "docquery.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "docquery.selector" (list . "keycloak") | nindent 4 }}
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+{{- end }}

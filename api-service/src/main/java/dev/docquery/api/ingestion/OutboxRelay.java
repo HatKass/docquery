@@ -31,7 +31,7 @@ import dev.docquery.api.ingestion.OutboxRepository.OutboxEvent;
  * is exported as the {@code docquery.outbox.pending} and {@code docquery.outbox.oldest.age} gauges.
  */
 @Component
-class OutboxRelay {
+public class OutboxRelay {
 
 	private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
@@ -65,7 +65,7 @@ class OutboxRelay {
 	}
 
 	@Scheduled(fixedDelayString = "${docquery.ingestion.outbox.poll-interval}")
-	void relayPending() {
+	public void relayPending() {
 		int relayed;
 		do {
 			relayed = relayBatch();

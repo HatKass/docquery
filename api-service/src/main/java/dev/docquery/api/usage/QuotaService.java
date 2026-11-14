@@ -48,10 +48,13 @@ public class QuotaService {
 		this.clock = clock;
 	}
 
-	/** Counts one question against the asker's daily quota, or throws 429 if it is used up. */
+	/**
+	 * Counts one question against the asker's daily quota (their admin override, else the default), or
+	 * throws 429 if it is used up.
+	 */
 	@Transactional(propagation = Propagation.MANDATORY)
 	public void countQuestion(UUID userId) {
-		int limit = this.quotas.dailyQuestionsPerUser();
+		int limit = effectiveQuestionLimit(this.repository.questionLimitOverride(userId));
 		if (this.repository.incrementQuestions(userId, today(), limit).isEmpty()) {
 			throw dailyQuotaExceeded("daily-question-quota-exceeded", "Daily question limit reached",
 					"You have asked " + limit + " questions today, the daily limit.", limit);
@@ -116,7 +119,8 @@ public class QuotaService {
 	public MyQuotas status(UUID userId) {
 		DailyCounts counts = this.repository.dailyCounts(userId, today());
 		WorkspaceAllowance allowance = this.repository.workspaceAllowance(userId);
-		return new MyQuotas(QuotaStatus.of(counts.questions(), this.quotas.dailyQuestionsPerUser()),
+		return new MyQuotas(
+				QuotaStatus.of(counts.questions(), effectiveQuestionLimit(this.repository.questionLimitOverride(userId))),
 				QuotaStatus.of(counts.uploads(), this.quotas.dailyUploadsPerUser()),
 				QuotaStatus.of(allowance.created(), effectiveWorkspaceLimit(allowance)),
 				this.quotas.maxDocumentsPerWorkspace() == 0 ? null : this.quotas.maxDocumentsPerWorkspace(),
@@ -139,6 +143,29 @@ public class QuotaService {
 			throw ApiException.unprocessable("invalid-limit", "The limit must be 0 (no limit) or more.");
 		}
 		return this.repository.setWorkspaceLimitOverride(userId, limit);
+	}
+
+	/** The configured daily question limit for users without an override (0 = no limit). */
+	public int defaultQuestionLimit() {
+		return this.quotas.dailyQuestionsPerUser();
+	}
+
+	/**
+	 * Platform admin: overrides one user's daily question limit ({@code null} restores the default, 0
+	 * means no limit). Takes effect immediately, for today's count too. Callers must have checked the
+	 * admin role.
+	 * @return whether the user exists
+	 */
+	@Transactional
+	public boolean setQuestionLimitOverride(UUID userId, Integer limit) {
+		if (limit != null && limit < 0) {
+			throw ApiException.unprocessable("invalid-limit", "The limit must be 0 (no limit) or more.");
+		}
+		return this.repository.setQuestionLimitOverride(userId, limit);
+	}
+
+	int effectiveQuestionLimit(Integer override) {
+		return (override != null) ? override : this.quotas.dailyQuestionsPerUser();
 	}
 
 	int effectiveWorkspaceLimit(WorkspaceAllowance allowance) {
