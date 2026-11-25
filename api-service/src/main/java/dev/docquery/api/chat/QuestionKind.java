@@ -13,7 +13,11 @@ final class QuestionKind {
 	private static final Pattern EVALUATIVE = Pattern.compile(
 			"\\b(assess|evaluat|opinion|think|review|summar|overview|recommend|compar|strength|weakness"
 					+ "|suitab|good fit|fit for|good for|pros and cons"
-					+ "|évalu|evalu|avis|pens(?:e|es|ez)\\b|résum|resum|synth|recommand|points? forts?|points? faibles?)",
+					// Judgements: "would it be fair to call him a senior?", "should we hire her?"
+					+ "|fair to (?:call|say|consider)|would you (?:call|consider|hire)|should (?:we|i) hire"
+					+ "|\\bsenior|\\bsenyor|ready for|enough experience"
+					+ "|évalu|evalu|avis|pens(?:e|es|ez)\\b|résum|resum|synth|recommand|points? forts?|points? faibles?"
+					+ "|juste de|peut-on (?:le|la|l')|considér|embauch|sénior|expérience suffisante)",
 			Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.UNICODE_CHARACTER_CLASS);
 
 	private QuestionKind() {
